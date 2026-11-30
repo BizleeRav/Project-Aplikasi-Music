@@ -5059,9 +5059,6 @@ class App {
     // Specific tab triggers
     if (tabName === 'suno') {
       window.sunoStudio.renderHistory();
-      if (window.AuraSoundAndroid && typeof window.AuraSoundAndroid.prewarmSuno === 'function') {
-        try { window.AuraSoundAndroid.prewarmSuno(); } catch (e) {}
-      }
     } else if (tabName === 'favorites') {
       this.renderFavorites();
     } else if (tabName === 'playlists') {
