@@ -11508,19 +11508,50 @@ class App {
   }
 
   checkPWAInstall() {
+    const installBtn = document.getElementById('btn-pwa-install');
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true;
+
+    const bindInstallButton = () => {
+      if (!installBtn || installBtn.dataset.pwaBound === '1') return;
+      installBtn.dataset.pwaBound = '1';
+      installBtn.addEventListener('click', () => {
+        if (window.deferredPrompt) {
+          window.deferredPrompt.prompt();
+          window.deferredPrompt = null;
+          installBtn.style.display = 'none';
+        } else if (isIOS) {
+          const iosModal = document.getElementById('modal-ios-install');
+          if (iosModal) iosModal.classList.add('active');
+        }
+      });
+    };
+
+    const iosModal = document.getElementById('modal-ios-install');
+    const closeIosModalBtn = document.getElementById('btn-close-ios-install');
+    if (closeIosModalBtn && iosModal && closeIosModalBtn.dataset.bound !== '1') {
+      closeIosModalBtn.dataset.bound = '1';
+      closeIosModalBtn.addEventListener('click', () => {
+        iosModal.classList.remove('active');
+      });
+      iosModal.addEventListener('click', (e) => {
+        if (e.target === iosModal) iosModal.classList.remove('active');
+      });
+    }
+
+    if (isIOS && !isStandalone && installBtn) {
+      installBtn.style.display = 'inline-flex';
+      bindInstallButton();
+    }
+
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       window.deferredPrompt = e;
-      const installBtn = document.getElementById('btn-pwa-install');
       if (installBtn) {
         installBtn.style.display = 'inline-flex';
-        installBtn.addEventListener('click', () => {
-          if (window.deferredPrompt) {
-            window.deferredPrompt.prompt();
-            window.deferredPrompt = null;
-            installBtn.style.display = 'none';
-          }
-        });
+        bindInstallButton();
       }
     });
 

@@ -179,6 +179,106 @@ app.get(['/download/apk', '/download/AuraSound.apk'], (req, res) => {
   return res.redirect(302, 'https://raw.githubusercontent.com/BizleeRav/Project-Aplikasi-Music/main/public/download/AuraSound.apk');
 });
 
+// Route download profil WebClip iOS (.mobileconfig) untuk pemasangan 1-klik di iPhone/iPad
+app.get(['/download/ios', '/download/AuraSound.mobileconfig'], (req, res) => {
+  const escapeXml = (str) => String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hostNoPort = rawHost.split(':')[0].toLowerCase();
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || '').split(',')[0].trim().toLowerCase();
+
+  const isLocalOrPrivateHost = !hostNoPort ||
+    hostNoPort === 'localhost' ||
+    hostNoPort === '127.0.0.1' ||
+    hostNoPort === '::1' ||
+    /^10\.\d+\.\d+\.\d+$/.test(hostNoPort) ||
+    /^192\.168\.\d+\.\d+$/.test(hostNoPort) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostNoPort);
+
+  const targetAppUrl = (!isLocalOrPrivateHost && rawProto === 'https')
+    ? `https://${rawHost}/`
+    : 'https://project-aplikasi-music.vercel.app/';
+
+  const iconCandidates = [
+    path.join(__dirname, 'data', 'ios-icon-180.png'),
+    path.join(__dirname, 'public', 'icons', 'icon-180.png')
+  ];
+  let iconSection = '';
+  for (const iconPath of iconCandidates) {
+    try {
+      if (fs.existsSync(iconPath)) {
+        const b64 = fs.readFileSync(iconPath).toString('base64');
+        const wrapped = (b64.match(/.{1,76}/g) || []).join('\n      ');
+        iconSection = `\n      <key>Icon</key>\n      <data>\n      ${wrapped}\n      </data>`;
+        break;
+      }
+    } catch (e) {}
+  }
+
+  const mobileConfigXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>${iconSection}
+      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>AuraSound</string>
+      <key>PayloadDescription</key>
+      <string>Menambahkan pintasan aplikasi full-screen AuraSound ke Layar Utama iOS</string>
+      <key>PayloadDisplayName</key>
+      <string>AuraSound WebClip</string>
+      <key>PayloadIdentifier</key>
+      <string>com.aurasound.app.webclip</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>6B30C8DC-BF3B-56DD-9DFD-90F36A49D255</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>${escapeXml(targetAppUrl)}</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Pasang aplikasi web AuraSound langsung ke Layar Utama iPhone/iPad (Full-Screen)</string>
+  <key>PayloadDisplayName</key>
+  <string>AuraSound</string>
+  <key>PayloadIdentifier</key>
+  <string>com.aurasound.app.profile</string>
+  <key>PayloadOrganization</key>
+  <string>AuraSound</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>6B30C8DC-BF3B-56DD-9DFD-90F36A49D254</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`;
+
+  res.setHeader('Content-Type', 'application/x-apple-aspen-config');
+  res.setHeader('Content-Disposition', 'attachment; filename="AuraSound.mobileconfig"');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).send(Buffer.from(mobileConfigXml, 'utf8'));
+});
+
 // App Version & Auto-Update Metadata API
 app.get('/api/app-version', (req, res) => {
   const vPath = path.join(__dirname, 'public', 'version.json');

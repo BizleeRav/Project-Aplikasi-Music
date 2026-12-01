@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="AuraSound">
-  <link rel="apple-touch-icon" href="/icons/icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
   <link rel="stylesheet" href="/css/style.css?v=4.81.11">
@@ -1294,10 +1294,38 @@
         <a href="/download/apk" download="AuraSound.apk" class="btn-generate-ai" style="text-decoration: none; justify-content: center; width: 100%; padding: 11px; font-size: 0.86rem; gap: 8px;">
           🤖 Android: Download File AuraSound.apk (1 MB)
         </a>
+        <a href="/download/ios" id="btn-download-ios-profile" class="btn-generate-ai" style="text-decoration: none; justify-content: center; width: 100%; padding: 11px; font-size: 0.86rem; gap: 8px; background: linear-gradient(135deg, #0ea5e9, #2563eb);">
+          🍎 iOS (iPhone / iPad): Download Profil AuraSound
+        </a>
       </div>
       <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 12px; margin-top: 12px; text-align: left; font-size: 0.78rem; color: #94a3b8; line-height: 1.5;">
-        <strong style="color: #cbd5e1; display: block; margin-bottom: 4px;">🍎 Pengguna iPhone / iPad (iOS):</strong>
-        Buka link online di atas di browser <b>Safari</b> ➜ Ketuk tombol <b>Share</b> (ikon kotak tanda panah ke atas) ➜ Pilih <b>"Tambahkan ke Layar Utama" (Add to Home Screen)</b>. Aplikasi langsung terpasang full-screen dan bisa dipakai mandiri tanpa laptop!
+        <strong style="color: #cbd5e1; display: block; margin-bottom: 4px;">🍎 Cara Pasang di iPhone / iPad (iOS):</strong>
+        1. Via tombol <b>Download Profil AuraSound</b> di <b>Safari</b> ➜ ketuk <b>Izinkan (Allow)</b> ➜ buka <b>Pengaturan (Settings) ➜ Profil Diunduh (Profile Downloaded) ➜ Instal</b>.<br>
+        2. Atau langsung di <b>Safari</b> ➜ ketuk tombol <b>Share</b> (ikon kotak panah ke atas) ➜ pilih <b>"Tambahkan ke Layar Utama" (Add to Home Screen)</b>.
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Panduan Install iOS -->
+  <div id="modal-ios-install" class="modal-overlay">
+    <div class="modal-card" style="max-width: 420px;">
+      <button class="modal-close-btn" id="btn-close-ios-install">✕</button>
+      <div class="modal-title">Pasang AuraSound di iOS 🍎</div>
+      <div class="modal-desc">
+        Pasang AuraSound ke Layar Utama iPhone/iPad agar berjalan full-screen seperti aplikasi asli tanpa App Store.
+      </div>
+      <div style="margin-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+        <a href="/download/ios" id="btn-modal-ios-profile" class="btn-generate-ai" style="text-decoration: none; justify-content: center; width: 100%; padding: 12px; font-size: 0.9rem; gap: 8px; background: linear-gradient(135deg, #0ea5e9, #2563eb);">
+          🍎 Download Profil iOS (Buka di Safari)
+        </a>
+      </div>
+      <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; margin-top: 14px; text-align: left; font-size: 0.8rem; color: #cbd5e1; line-height: 1.6;">
+        <strong style="color: #38bdf8; display: block; margin-bottom: 4px;">Cara 1 — Install via Profil iOS (1-Klik):</strong>
+        1. Ketuk tombol <b>Download Profil iOS</b> di atas lewat <b>Safari</b>.<br>
+        2. Ketuk <b>Izinkan (Allow)</b> saat muncul pop-up unduh profil.<br>
+        3. Buka <b>Pengaturan (Settings) ➜ Profil Diunduh (Profile Downloaded) ➜ Instal</b>.<br><br>
+        <strong style="color: #34d399; display: block; margin-bottom: 4px;">Cara 2 — Add to Home Screen di Safari:</strong>
+        Ketuk ikon <b>Share</b> (kotak panah ke atas) di bawah Safari ➜ pilih <b>"Tambahkan ke Layar Utama" (Add to Home Screen)</b> ➜ ketuk <b>Tambah (Add)</b>.
       </div>
     </div>
   </div>
