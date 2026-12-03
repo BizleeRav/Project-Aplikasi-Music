@@ -49,7 +49,7 @@ async function getYtdl() {
 const streamUrlCache = new Map(); // videoId -> { url, mimeType, contentLength, expiresAt }
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 // Security Suite: Mask server identity & enable reverse proxy trust
 app.disable('x-powered-by');
@@ -376,6 +376,7 @@ app.get('/api/network-info', async (req, res) => {
 
     res.json({
       success: true,
+      app: 'AuraSound',
       primaryIp,
       allIps,
       port: PORT,
@@ -5789,6 +5790,10 @@ app.use(security.safeErrorHandler);
 
 // Start Server
 if (!process.env.VERCEL && !process.env.NO_SERVER_LISTEN) {
+  let resolveServerReady;
+  app.serverReady = new Promise((resolve) => {
+    resolveServerReady = resolve;
+  });
   const server = app.listen(PORT, '0.0.0.0', () => {
     const primaryIp = getPrimaryIp();
     console.log(`\n======================================================`);
@@ -5796,13 +5801,16 @@ if (!process.env.VERCEL && !process.env.NO_SERVER_LISTEN) {
     console.log(`💻 Akses di Laptop : http://localhost:${PORT}`);
     console.log(`📱 Akses di HP     : http://${primaryIp}:${PORT}`);
     console.log(`======================================================\n`);
+    resolveServerReady({ ok: true, port: PORT });
   });
+  app.serverInstance = server;
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
       console.log(`[Server] Port ${PORT} already in use, reusing existing server instance.`);
     } else {
       console.error('[Server] Listen error:', err);
     }
+    resolveServerReady({ ok: false, error: err, port: PORT });
   });
 }
 

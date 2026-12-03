@@ -3,6 +3,7 @@ const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
+const { DEFAULT_PORT, resolveDesktopPort } = require('./desktop-port');
 
 const crashLog = path.join(os.homedir(), 'aurasound-crash.txt');
 function logCrash(msg) {
@@ -59,6 +60,12 @@ global.getMainWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWind
 let sunoLoginWin = null;
 let dynamicIslandWindow = null;
 let lastDynamicIslandState = null;
+let activeServerPort = DEFAULT_PORT;
+let internalServerStarted = false;
+
+function getLocalBaseUrl() {
+  return `http://localhost:${activeServerPort}`;
+}
 
 const ISLAND_WIDTH = 560;
 const ISLAND_HEIGHT = 290;
@@ -145,7 +152,7 @@ function createDynamicIslandWindow() {
     dynamicIslandWindow.setIgnoreMouseEvents(false);
   } catch (e) {}
 
-  dynamicIslandWindow.loadURL('http://localhost:3000/dynamic-island.html').catch((err) => {
+  dynamicIslandWindow.loadURL(`${getLocalBaseUrl()}/dynamic-island.html`).catch((err) => {
     console.warn('[DynamicIsland] Failed to load overlay URL:', err?.message || err);
   });
 
@@ -216,52 +223,51 @@ function setDynamicIslandVisible(enabled) {
   return Boolean(enabled);
 }
 
-// Ensure local server is running on port 3000
-function ensureServerRunning() {
-  return new Promise((resolve) => {
-    let resolved = false;
-    let serverStarted = false;
+// Ensure local server is running (prefers default port 3000, falls back to 41300+ if occupied by another app)
+async function ensureServerRunning() {
+  if (internalServerStarted) {
+    return activeServerPort;
+  }
 
-    const startServer = () => {
-      if (serverStarted) return;
-      serverStarted = true;
-      try {
-        logCrash('Requiring ./server...');
-        require('./server');
-        logCrash('./server required successfully!');
-        setTimeout(() => {
-          if (!resolved) {
-            resolved = true;
-            resolve(true);
-          }
-        }, 800);
-      } catch (err) {
-        logCrash('Error starting internal server: ' + (err?.stack || err));
-        console.error('Error starting internal server:', err);
-        if (!resolved) {
-          resolved = true;
-          resolve(false);
-        }
-      }
-    };
+  const decision = await resolveDesktopPort();
+  activeServerPort = decision.port;
 
-    const req = http.get('http://127.0.0.1:3000/api/network-info', (res) => {
-      res.resume();
-      if (!resolved) {
-        resolved = true;
-        resolve(true);
-      }
-    });
+  if (decision.port !== DEFAULT_PORT) {
+    const msg = `Port ${DEFAULT_PORT} occupied by another app; falling back to port ${decision.port} (${decision.action}).`;
+    logCrash(msg);
+    console.log(`[Electron Main] ${msg}`);
+  } else {
+    const msg = `Resolved local server port ${decision.port} (${decision.action}).`;
+    logCrash(msg);
+    console.log(`[Electron Main] ${msg}`);
+  }
 
-    req.setTimeout(500, () => {
-      req.destroy();
-      startServer();
-    });
+  if (decision.action === 'reuse') {
+    return activeServerPort;
+  }
 
-    req.on('error', () => {
-      startServer();
-    });
-  });
+  try {
+    process.env.PORT = String(decision.port);
+    logCrash(`Requiring ./server on port ${decision.port}...`);
+    const serverApp = require('./server');
+    logCrash('./server required successfully!');
+
+    if (serverApp && serverApp.serverReady) {
+      await Promise.race([
+        serverApp.serverReady,
+        new Promise((resolve) => setTimeout(resolve, 3000))
+      ]);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+
+    internalServerStarted = true;
+    return activeServerPort;
+  } catch (err) {
+    logCrash('Error starting internal server: ' + (err?.stack || err));
+    console.error('Error starting internal server:', err);
+    return null;
+  }
 }
 
 async function createMainWindow() {
@@ -326,7 +332,7 @@ async function createMainWindow() {
     mainWindow.webContents.setUserAgent(cleanUa);
   } catch (e) {}
 
-  const LOCAL_URL = 'http://localhost:3000';
+  const LOCAL_URL = getLocalBaseUrl();
 
   // Load native local server for direct low-latency audio streaming & Web Audio DSP processing
   mainWindow.loadURL(LOCAL_URL).catch((err) => {
@@ -339,10 +345,10 @@ async function createMainWindow() {
   });
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     console.warn(`[Renderer Load Error] Failed to load ${validatedURL}: ${errorCode} - ${errorDescription}. Retrying in 1.2s...`);
-    if (validatedURL && (validatedURL.includes('localhost:3000') || validatedURL.includes('127.0.0.1:3000'))) {
+    if (validatedURL && (validatedURL.includes(`localhost:${activeServerPort}`) || validatedURL.includes(`127.0.0.1:${activeServerPort}`))) {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.loadURL(LOCAL_URL).catch(() => {});
+          mainWindow.loadURL(getLocalBaseUrl()).catch(() => {});
         }
       }, 1200);
     }
