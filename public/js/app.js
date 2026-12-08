@@ -1588,6 +1588,7 @@ class App {
     });
 
     const setBufferingState = (isBuffering) => {
+      this._isNativeBuffering = Boolean(isBuffering);
       document.body.classList.toggle('audio-is-buffering', isBuffering);
       const playOrbs = document.querySelectorAll('.btn-play-orb, .cinema-play-orb');
       playOrbs.forEach(orb => orb.classList.toggle('is-buffering', isBuffering));
@@ -1648,12 +1649,14 @@ class App {
       window.ytPlayer.onProgressCallback = (current, duration) => {
         if (this.currentAudioMode !== 'native' && (!this.currentTrack || this.currentTrack.type === 'youtube' || (this.currentTrack.type !== 'suno' && this.currentTrack.type !== 'local'))) {
           this.updateProgress(current, duration);
-          if (this.currentTrack && duration > 0 && !this._lastYtDurationChecked) {
+          if (this.currentTrack && duration > 0 && (!this._lastYtDurationChecked || this._pendingYtLyricsRefresh)) {
+            const forceLyricsSync = Boolean(this._pendingYtLyricsRefresh);
             this._lastYtDurationChecked = true;
+            this._pendingYtLyricsRefresh = false;
             const actualDur = Math.round(duration);
             const initialDur = Number(this.currentTrack.seconds) || this.parseDuration(this.currentTrack.duration) || 0;
-            if (initialDur > 0 && Math.abs(actualDur - initialDur) > 2) {
-              console.log(`[YouTube] Player duration mismatch: initial=${initialDur}s, actual=${actualDur}s. Refreshing lyrics...`);
+            if (forceLyricsSync || (initialDur > 0 && Math.abs(actualDur - initialDur) > 2)) {
+              console.log(`[YouTube] Syncing lyrics with YT duration=${actualDur}s (initial=${initialDur}s, forced=${forceLyricsSync})...`);
               this.currentTrack.seconds = actualDur;
               this.renderCinemaLyrics(this.currentTrack, actualDur, true);
             }
@@ -4212,8 +4215,9 @@ class App {
 
     if (isNative && this.nativeAudio) {
       rawTime = this.nativeAudio.currentTime || 0;
-      // Hanya freeze jika sedang seeking, paused, atau audio belum memuat data sama sekali (readyState < 2 dan rawTime === 0)
-      if (this.nativeAudio.seeking || this.nativeAudio.paused || (this.nativeAudio.readyState < 2 && rawTime === 0)) {
+      const isNativeWaiting = Boolean(this._isNativeBuffering && this.nativeAudio.readyState < 3);
+      // Hanya freeze jika sedang seeking, paused, buffering mid-track, atau audio belum memuat data sama sekali (readyState < 2 dan rawTime === 0)
+      if (this.nativeAudio.seeking || this.nativeAudio.paused || isNativeWaiting || (this.nativeAudio.readyState < 2 && rawTime === 0)) {
         this._lastMediaTime = rawTime;
         this._clockAnchorPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         this._lastEmittedPlaybackTime = rawTime;
@@ -9114,6 +9118,8 @@ class App {
     }
     this._isSingleStreamActive = false;
     this._isPlayingFromCache = false;
+    this._isNativeBuffering = false;
+    this._pendingYtLyricsRefresh = false;
     this.currentAudioMode = 'native';
 
     if (this.nativeAudio) {
@@ -9391,9 +9397,13 @@ class App {
    * Falls back cleanly from native DSP audio streaming to YouTube IFrame playback
    * while keeping lyrics timing synchronized with whichever video ID loads.
    */
-  fallbackToYouTube(track, reason) {
+  fallbackToYouTube(track, reason, resumeAtSec) {
     if (!track || this.currentTrack !== track || this.currentAudioMode === 'yt') return;
     console.warn('Direct audio stream error, falling back to YouTube player:', reason);
+    const capturedPos = (typeof resumeAtSec === 'number' && isFinite(resumeAtSec) && resumeAtSec > 0)
+      ? resumeAtSec
+      : ((this.nativeAudio && isFinite(this.nativeAudio.currentTime)) ? this.nativeAudio.currentTime : 0);
+
     this.currentAudioMode = 'yt';
     if (window.audioEngine && typeof window.audioEngine.setAudioPlaybackMode === 'function') {
       window.audioEngine.setAudioPlaybackMode('yt');
@@ -9405,7 +9415,7 @@ class App {
     this._lastYtDurationChecked = false;
     const hasStudioId = Boolean(track.resolvedStudioId && track.resolvedStudioId.length === 11 && track.resolvedStudioId !== track.id);
     const targetFallbackTrack = hasStudioId ? { ...track, id: track.resolvedStudioId } : track;
-    window.ytPlayer.loadAndPlay(targetFallbackTrack);
+    window.ytPlayer.loadAndPlay(targetFallbackTrack, undefined, capturedPos);
     this.updateEqStatusBanner();
 
     const trackId = track.id || track.videoId || track.title;
@@ -9415,7 +9425,8 @@ class App {
 
     const targetVideoId = targetFallbackTrack.id || trackId;
     if (track._cachedForAudioMode !== 'yt' || track._cachedForVideoId !== targetVideoId) {
-      this.renderCinemaLyrics(track, null, true);
+      // Wait for YT IFrame to report confirmed duration (>0) in onProgressCallback before refreshing lyrics
+      this._pendingYtLyricsRefresh = true;
     }
   }
 
@@ -9624,6 +9635,40 @@ class App {
     this._activeStreamAbortController = abortCtrl;
     this._isSingleStreamActive = true;
 
+    const waitWithAbort = (ms) => new Promise((resolve) => {
+      if (abortCtrl.signal.aborted || this.currentTrack !== track || ms <= 0) return resolve();
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        abortCtrl.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      abortCtrl.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    const waitForOnline = (maxWaitMs = 15000) => new Promise((resolve) => {
+      if (abortCtrl.signal.aborted || this.currentTrack !== track) return resolve();
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) return resolve();
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('online', cleanup);
+        }
+        abortCtrl.signal.removeEventListener('abort', cleanup);
+        resolve();
+      };
+      const timer = setTimeout(cleanup, maxWaitMs);
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('online', cleanup, { once: true });
+      }
+      abortCtrl.signal.addEventListener('abort', cleanup, { once: true });
+    });
+
     const fallbackStandardAudio = (resumeAt = 0) => {
       if (abortCtrl.signal.aborted || this.currentTrack !== track) return;
       this._isSingleStreamActive = false;
@@ -9634,19 +9679,71 @@ class App {
       if (resumeAt > 0) {
         this._pendingSeekTime = resumeAt;
       }
+
+      let stdRetryCount = 0;
+      const MAX_STD_RETRIES = 3;
+      let stdRetryInFlight = false;
+
+      const onPlayingReset = () => {
+        if (abortCtrl.signal.aborted || this.currentTrack !== track) return;
+        stdRetryCount = 0;
+      };
+      this.nativeAudio.addEventListener('playing', onPlayingReset);
+      abortCtrl.signal.addEventListener('abort', () => {
+        this.nativeAudio.removeEventListener('playing', onPlayingReset);
+      }, { once: true });
+
       this.nativeAudio.src = streamUrl;
       const p = this.nativeAudio.play();
       if (p !== undefined) {
-        p.then(() => this.updatePlayState(true)).catch(err => {
-          if (err.name === 'AbortError') return;
-          this.fallbackToYouTube(track, err);
+        p.then(() => {
+          stdRetryCount = 0;
+          this.updatePlayState(true);
+        }).catch(err => {
+          if (err.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) return;
+          this.fallbackToYouTube(track, err, this.nativeAudio.currentTime || resumeAt || 0);
         });
       }
-      this.nativeAudio.onerror = (e) => {
+
+      this.nativeAudio.onerror = async (e) => {
+        if (abortCtrl.signal.aborted || this.currentTrack !== track || stdRetryInFlight) return;
         if (!this.nativeAudio.src || this.nativeAudio.src === window.location.href) return;
-        if (this.currentAudioMode === 'native' && track.type !== 'suno' && track.type !== 'local') {
-          this.fallbackToYouTube(track, e);
+        if (this.currentAudioMode !== 'native' || track.type === 'suno' || track.type === 'local') return;
+
+        const mediaErr = this.nativeAudio.error;
+        const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+        const isTransient = isOffline || !mediaErr || mediaErr.code === 2 || mediaErr.code === 3;
+        const curPos = (isFinite(this.nativeAudio.currentTime) && this.nativeAudio.currentTime > 0)
+          ? this.nativeAudio.currentTime
+          : (resumeAt || 0);
+
+        if (isTransient && stdRetryCount < MAX_STD_RETRIES) {
+          stdRetryInFlight = true;
+          stdRetryCount++;
+          console.warn(`[StandardAudio] Network error (code=${mediaErr?.code || 'unknown'}, offline=${isOffline}). Retrying (${stdRetryCount}/${MAX_STD_RETRIES}) at ${Math.floor(curPos)}s...`);
+          await waitForOnline(15000);
+          await waitWithAbort(1000 * stdRetryCount);
+          stdRetryInFlight = false;
+          if (abortCtrl.signal.aborted || this.currentTrack !== track || this.currentAudioMode !== 'native') return;
+          if (curPos > 0.5) {
+            this._pendingSeekTime = curPos;
+          }
+          this.nativeAudio.src = streamUrl;
+          this.nativeAudio.load();
+          const retryPlay = this.nativeAudio.play();
+          if (retryPlay !== undefined) {
+            retryPlay.then(() => {
+              stdRetryCount = 0;
+              this.updatePlayState(true);
+            }).catch(err => {
+              if (err.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) return;
+              this.fallbackToYouTube(track, err, curPos);
+            });
+          }
+          return;
         }
+
+        this.fallbackToYouTube(track, e, curPos);
       };
     };
 
@@ -9657,16 +9754,47 @@ class App {
       return;
     }
 
+    const conn = (typeof navigator !== 'undefined') ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+    const isWeakNetwork = Boolean(conn && (['slow-2g', '2g', '3g'].includes(conn.effectiveType) || (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 2)));
     const INITIAL_RANGE_BYTES = 655360; // ~640 KB (~35-45s of Opus audio)
     const CHUNK_RANGE_BYTES = 524288;   // ~512 KB (~30s per progressive slice)
-    const BUFFER_AHEAD_TARGET_SEC = 25; // Buffer 25s ahead so skipping tracks wastes minimal data
+    const BUFFER_AHEAD_TARGET_SEC = isWeakNetwork ? 40 : 30; // Buffer further ahead on weak cellular/Wi-Fi
 
     try {
-      const resp = await fetch(streamUrl, {
-        headers: { Range: `bytes=0-${INITIAL_RANGE_BYTES - 1}` },
-        signal: abortCtrl.signal
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const MAX_INIT_RETRIES = 3;
+      const INIT_BACKOFFS = [1000, 2000, 3500];
+      let resp = null;
+      let lastInitErr = null;
+      for (let attempt = 0; attempt <= MAX_INIT_RETRIES; attempt++) {
+        if (abortCtrl.signal.aborted || this.currentTrack !== track) return;
+        try {
+          const candidateResp = await fetch(streamUrl, {
+            headers: { Range: `bytes=0-${INITIAL_RANGE_BYTES - 1}` },
+            signal: abortCtrl.signal
+          });
+          if (candidateResp.ok) {
+            resp = candidateResp;
+            break;
+          }
+          const isRetryableStatus = (candidateResp.status >= 500 || candidateResp.status === 429);
+          try { candidateResp.body?.cancel(); } catch (_) {}
+          if (!isRetryableStatus || attempt >= MAX_INIT_RETRIES) {
+            throw new Error(`HTTP ${candidateResp.status}`);
+          }
+          lastInitErr = new Error(`HTTP ${candidateResp.status}`);
+        } catch (fetchErr) {
+          if (fetchErr.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) {
+            throw fetchErr;
+          }
+          lastInitErr = fetchErr;
+          if (attempt >= MAX_INIT_RETRIES) throw fetchErr;
+        }
+        console.warn(`[SingleStream] Initial fetch retry (${attempt + 1}/${MAX_INIT_RETRIES})...`, lastInitErr?.message || '');
+        await waitForOnline(15000);
+        await waitWithAbort(INIT_BACKOFFS[attempt] || 3500);
+      }
+      if (!resp) throw (lastInitErr || new Error('Failed to fetch initial audio slice'));
+
       if (abortCtrl.signal.aborted || this.currentTrack !== track) {
         try { resp.body?.cancel(); } catch (_) {}
         return;
@@ -9707,7 +9835,7 @@ class App {
         if (curPos > 1) this._pendingSeekTime = curPos;
         this.nativeAudio.src = streamUrl;
         this.nativeAudio.play().catch(err => {
-          if (err.name !== 'AbortError') this.fallbackToYouTube(track, err);
+          if (err.name !== 'AbortError') this.fallbackToYouTube(track, err, curPos);
         });
       };
 
@@ -9743,31 +9871,39 @@ class App {
       const readBodyIntoSourceBuffer = async (body) => {
         const reader = body.getReader();
         let bytesRead = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (abortCtrl.signal.aborted || this.currentTrack !== track) {
-            try { reader.cancel(); } catch (_) {}
-            return { aborted: true, bytesRead };
-          }
-          if (done) {
-            return { aborted: false, bytesRead };
-          }
-          if (value && value.byteLength > 0) {
-            bytesRead += value.byteLength;
-            capturedChunks.push(value);
-            await appendChunk(value);
-            if (!playStarted) {
-              playStarted = true;
-              const playPromise = this.nativeAudio.play();
-              if (playPromise !== undefined) {
-                playPromise.then(() => this.updatePlayState(true)).catch(err => {
-                  if (err.name !== 'AbortError') {
-                    console.warn('[SingleStream MSE] Play error:', err);
-                  }
-                });
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (abortCtrl.signal.aborted || this.currentTrack !== track) {
+              try { reader.cancel(); } catch (_) {}
+              return { aborted: true, bytesRead, error: null };
+            }
+            if (done) {
+              return { aborted: false, bytesRead, error: null };
+            }
+            if (value && value.byteLength > 0) {
+              await appendChunk(value);
+              bytesRead += value.byteLength;
+              capturedChunks.push(value);
+              if (!playStarted) {
+                playStarted = true;
+                const playPromise = this.nativeAudio.play();
+                if (playPromise !== undefined) {
+                  playPromise.then(() => this.updatePlayState(true)).catch(err => {
+                    if (err.name !== 'AbortError') {
+                      console.warn('[SingleStream MSE] Play error:', err);
+                    }
+                  });
+                }
               }
             }
           }
+        } catch (readErr) {
+          try { reader.cancel(); } catch (_) {}
+          if (abortCtrl.signal.aborted || this.currentTrack !== track) {
+            return { aborted: true, bytesRead, error: null };
+          }
+          return { aborted: false, bytesRead, error: readErr };
         }
       };
 
@@ -9856,6 +9992,17 @@ class App {
         if (initialRes.aborted) return;
 
         let nextOffset = initialRes.bytesRead;
+        let sliceRetryCount = 0;
+        const MAX_SLICE_RETRIES = 4;
+        const SLICE_BACKOFFS = [1000, 2000, 3500, 5000];
+
+        if (initialRes.error) {
+          sliceRetryCount = 1;
+          console.warn(`[SingleStream] Initial slice read interrupted at ${nextOffset}B, resuming via Range retry...`, initialRes.error?.message || '');
+          await waitForOnline(15000);
+          await waitWithAbort(SLICE_BACKOFFS[0]);
+        }
+
         while (nextOffset < totalBytes) {
           await waitForBufferWindow();
           if (abortCtrl.signal.aborted || this.currentTrack !== track || mediaSource.readyState !== 'open') {
@@ -9863,12 +10010,40 @@ class App {
           }
 
           const rangeEnd = Math.min(nextOffset + CHUNK_RANGE_BYTES - 1, totalBytes - 1);
-          const nextResp = await fetch(streamUrl, {
-            headers: { Range: `bytes=${nextOffset}-${rangeEnd}` },
-            signal: abortCtrl.signal
-          });
+          let nextResp = null;
+          try {
+            nextResp = await fetch(streamUrl, {
+              headers: { Range: `bytes=${nextOffset}-${rangeEnd}` },
+              signal: abortCtrl.signal
+            });
+          } catch (sliceFetchErr) {
+            if (sliceFetchErr.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) return;
+            sliceRetryCount++;
+            if (sliceRetryCount <= MAX_SLICE_RETRIES) {
+              console.warn(`[SingleStream] Slice fetch retry (${sliceRetryCount}/${MAX_SLICE_RETRIES}) at byte ${nextOffset}...`);
+              await waitForOnline(15000);
+              await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
+              continue;
+            }
+            fallbackStandardAudio(this.nativeAudio.currentTime || 0);
+            return;
+          }
+
           if (abortCtrl.signal.aborted || this.currentTrack !== track) {
             try { nextResp.body?.cancel(); } catch (_) {}
+            return;
+          }
+
+          if (nextResp.status >= 500 || nextResp.status === 429) {
+            try { nextResp.body?.cancel(); } catch (_) {}
+            sliceRetryCount++;
+            if (sliceRetryCount <= MAX_SLICE_RETRIES) {
+              console.warn(`[SingleStream] Slice HTTP ${nextResp.status}, retrying (${sliceRetryCount}/${MAX_SLICE_RETRIES})...`);
+              await waitForOnline(15000);
+              await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
+              continue;
+            }
+            fallbackStandardAudio(this.nativeAudio.currentTime || 0);
             return;
           }
 
@@ -9884,8 +10059,32 @@ class App {
 
           const sliceRes = await readBodyIntoSourceBuffer(nextResp.body);
           if (sliceRes.aborted) return;
-          if (sliceRes.bytesRead <= 0) break;
+
           nextOffset += sliceRes.bytesRead;
+
+          if (sliceRes.error) {
+            sliceRetryCount++;
+            if (sliceRetryCount <= MAX_SLICE_RETRIES && mediaSource.readyState === 'open') {
+              console.warn(`[SingleStream] Slice read error at byte ${nextOffset}, retrying (${sliceRetryCount}/${MAX_SLICE_RETRIES})...`, sliceRes.error?.message || '');
+              await waitForOnline(15000);
+              await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
+              continue;
+            }
+            fallbackStandardAudio(this.nativeAudio.currentTime || 0);
+            return;
+          }
+
+          if (sliceRes.bytesRead <= 0) {
+            if (nextOffset < totalBytes && sliceRetryCount < MAX_SLICE_RETRIES) {
+              sliceRetryCount++;
+              await waitForOnline(15000);
+              await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
+              continue;
+            }
+            break;
+          }
+
+          sliceRetryCount = 0;
         }
 
         finishAndSaveCache();
@@ -9895,12 +10094,16 @@ class App {
       // Server returned 200 (full stream without Range) -> stream continuously & cache once
       const fullRes = await readBodyIntoSourceBuffer(resp.body);
       if (fullRes.aborted) return;
+      if (fullRes.error) {
+        fallbackStandardAudio(this.nativeAudio.currentTime || 0);
+        return;
+      }
       finishAndSaveCache();
     } catch (err) {
       if (err.name === 'AbortError' || this.currentTrack !== track) return;
       console.warn('[SingleStream] Stream error, trying fallback:', err.message);
       this._isSingleStreamActive = false;
-      this.fallbackToYouTube(track, err);
+      this.fallbackToYouTube(track, err, this.nativeAudio.currentTime || 0);
     }
   }
 

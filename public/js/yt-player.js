@@ -17,6 +17,9 @@ class YTPlayerManager {
     this._lastRawTime = 0;
     this._lastRawTimestamp = performance.now();
     this._interpolatedTime = 0;
+    this._networkRetryCount = 0;
+    this._retryTimer = null;
+    this._lastRequestedStartSeconds = 0;
     this.initYouTubeIFrameAPI();
   }
 
@@ -105,32 +108,204 @@ class YTPlayerManager {
     this.player._playGuardInstalled = true;
   }
 
+  clearRetryTimer() {
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+    if (this._onlineRetryCleanup) {
+      try { this._onlineRetryCleanup(); } catch (_) {}
+      this._onlineRetryCleanup = null;
+    }
+  }
+
+  _parseDurationSeconds(track) {
+    if (!track) return 0;
+    if (typeof track.seconds === 'number' && isFinite(track.seconds) && track.seconds > 0) {
+      return Math.round(track.seconds);
+    }
+    const raw = String(track.duration || '').trim();
+    if (!raw) return 0;
+    const parts = raw.split(':').map(n => parseInt(n, 10));
+    if (parts.some(n => isNaN(n))) return 0;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  _normalizeCompareText(str) {
+    if (!str) return '';
+    return String(str)
+      .toLowerCase()
+      .replace(/[(（\[【《]\s*(?:official\s*(?:music\s*)?(?:video|audio|mv|film|lyric(?:s)?\s*video)?|audio\s*only|lyric(?:s)?(?:\s*video)?|m\/v|mv|hd|4k|uhd|hq|live|visualizer)\s*[)）\]】》]/giu, ' ')
+      .replace(/\b(?:official\s*(?:music\s*)?(?:video|audio|mv|film|lyric(?:s)?\s*video)?|lyric\s*video|m\/v|mv|topic)\b/giu, ' ')
+      .replace(/\s*-\s*topic\b/giu, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  isMatchingAlternativeTrack(originalTrack, candidate) {
+    if (!originalTrack || !candidate || !candidate.title) return false;
+
+    const origTitleRaw = String(originalTrack.title || '');
+    const candTitleRaw = String(candidate.title || '');
+    const versionGuardRegex = /\b(cover|remix|karaoke|instrumental|sped\s*up|slowed|nightcore|8d|piano\s*ver|acoustic|reaction|parody|mashup|live)\b/i;
+    if (!versionGuardRegex.test(origTitleRaw) && versionGuardRegex.test(candTitleRaw)) {
+      return false;
+    }
+
+    const normOrigTitle = this._normalizeCompareText(origTitleRaw);
+    const normCandTitle = this._normalizeCompareText(candTitleRaw);
+    if (!normOrigTitle || !normCandTitle) return false;
+
+    let titleMatches = false;
+    if (normOrigTitle === normCandTitle) {
+      titleMatches = true;
+    } else if (Math.min(normOrigTitle.length, normCandTitle.length) >= 3 &&
+               (normCandTitle.includes(normOrigTitle) || normOrigTitle.includes(normCandTitle))) {
+      titleMatches = true;
+    } else {
+      const splitTokens = (text) => {
+        const all = text.split(' ').filter(Boolean);
+        const longTokens = all.filter(t => t.length >= 2 || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(t));
+        return longTokens.length > 0 ? longTokens : all;
+      };
+      const origTokens = splitTokens(normOrigTitle);
+      const candSet = new Set(splitTokens(normCandTitle));
+      const shorterLen = Math.min(origTokens.length, candSet.size);
+      if (shorterLen > 0) {
+        let overlap = 0;
+        for (const t of origTokens) {
+          if (candSet.has(t)) overlap++;
+        }
+        if (overlap / shorterLen >= 0.7) {
+          titleMatches = true;
+        }
+      }
+    }
+    if (!titleMatches) return false;
+
+    const origArtistRaw = String(originalTrack.artist || '').trim();
+    const normOrigArtist = this._normalizeCompareText(origArtistRaw);
+    const genericPublisherRegex = /^(?:aurasound|unknown|various\s*artists?|vevo|1thek|smtown|hybe(?:\s*labels?)?|jyp(?:\s*ent(?:ertainment)?)?|yg(?:\s*ent(?:ertainment)?)?|starship(?:tv)?|stone\s*music|official|topic|channel)$/i;
+    if (normOrigArtist && !genericPublisherRegex.test(normOrigArtist)) {
+      const normCandArtist = this._normalizeCompareText(candidate.artist || candidate.author || '');
+      const artistMatched = (normCandArtist && (normCandArtist.includes(normOrigArtist) || normOrigArtist.includes(normCandArtist))) ||
+        normCandTitle.includes(normOrigArtist);
+      if (!artistMatched) {
+        const artistTokens = normOrigArtist.split(' ').filter(t => t.length >= 2 || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(t));
+        const hasTokenMatch = artistTokens.some(t => normCandArtist.includes(t) || normCandTitle.includes(t));
+        if (!hasTokenMatch) return false;
+      }
+    }
+
+    const origSec = this._parseDurationSeconds(originalTrack);
+    const candSec = this._parseDurationSeconds(candidate);
+    if (origSec > 0 && candSec > 0 && Math.abs(candSec - origSec) > 45) {
+      return false;
+    }
+
+    return true;
+  }
+
   async handlePlaybackError(errorCode) {
     if (this._isStopped || (window.app && window.app.currentAudioMode === 'native')) {
       return;
     }
     const errSeq = this._loadSeq;
+    const track = this.currentTrack;
+    this.clearRetryTimer();
 
-    // If not tried fallback yet and track has a title, attempt to find a playable alternative automatically
-    if (this.currentTrack && !this.currentTrack._fallbackRetried && this.currentTrack.title) {
-      this.currentTrack._fallbackRetried = true;
-      console.log(`[YTPlayer] Error ${errorCode}. Searching playable audio for: "${this.currentTrack.title}"...`);
+    const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const isTransientNetworkError = (errorCode === 5 || errorCode === 2 || isOffline);
+
+    // Branch A: Network or transient HTML5 playback error -> retry the exact same video ID, never switch songs
+    if (isTransientNetworkError) {
+      if (track && this._networkRetryCount < 3) {
+        this._networkRetryCount++;
+        const resumePos = Math.max(this.getCurrentTime() || 0, this._lastRequestedStartSeconds || 0);
+        const delayMs = [1500, 3000, 5000][this._networkRetryCount - 1] || 5000;
+        console.warn(`[YTPlayer] Transient error (${errorCode}, offline=${isOffline}). Retrying same track (${this._networkRetryCount}/3) at ${Math.floor(resumePos)}s...`);
+
+        const executeRetry = () => {
+          this.clearRetryTimer();
+          if (this._isStopped || errSeq !== this._loadSeq || (window.app && window.app.currentAudioMode === 'native')) {
+            return;
+          }
+          this.loadAndPlay(track, errSeq, resumePos);
+        };
+
+        if (isOffline && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          const onOnline = () => executeRetry();
+          window.addEventListener('online', onOnline, { once: true });
+          const fallbackTimer = setTimeout(executeRetry, 15000);
+          this._retryTimer = fallbackTimer;
+          this._onlineRetryCleanup = () => {
+            window.removeEventListener('online', onOnline);
+          };
+        } else {
+          this._retryTimer = setTimeout(executeRetry, delayMs);
+        }
+        return;
+      }
+
+      if (this._isStopped || errSeq !== this._loadSeq || (window.app && window.app.currentAudioMode === 'native')) {
+        return;
+      }
+      if (window.app && window.app.showToast) {
+        window.app.showToast('Koneksi tidak stabil, beralih ke lagu berikutnya...', 'warning');
+      }
+      if (window.app && window.app.playNext) {
+        this._retryTimer = setTimeout(() => {
+          this._retryTimer = null;
+          if (!this._isStopped && errSeq === this._loadSeq && (!window.app || window.app.currentAudioMode !== 'native')) {
+            window.app.playNext();
+          }
+        }, 1200);
+      }
+      return;
+    }
+
+    // Branch B: Embed-restricted or unavailable video (100, 101, 150) -> search strictly verified same-song alternative
+    const isEmbedOrUnavailable = (errorCode === 100 || errorCode === 101 || errorCode === 150);
+    if (isEmbedOrUnavailable && track && !track._fallbackRetried && track.title) {
+      track._fallbackRetried = true;
+      console.log(`[YTPlayer] Error ${errorCode}. Searching verified alternative for: "${track.title}"...`);
 
       try {
-        const query = `${this.currentTrack.title} ${this.currentTrack.artist || ''} official audio`;
+        const query = `${track.title} ${track.artist || ''} official audio`;
         const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
         const data = await res.json();
         if (this._isStopped || errSeq !== this._loadSeq || (window.app && window.app.currentAudioMode === 'native')) {
           return;
         }
         const candidateTracks = data.tracks || data.results || [];
+        const currentPlayingId = (track.resolvedStudioId && track.resolvedStudioId.length === 11)
+          ? track.resolvedStudioId
+          : track.id;
 
-        if (data.success && candidateTracks.length > 0 && this.currentTrack) {
-          const altTrack = candidateTracks.find(r => r.id !== this.currentTrack.id);
+        if (data.success && candidateTracks.length > 0 && this.currentTrack === track) {
+          const altTrack = candidateTracks.find(r =>
+            r && r.id &&
+            r.id !== currentPlayingId &&
+            r.id !== track.id &&
+            this.isMatchingAlternativeTrack(track, r)
+          );
           if (altTrack) {
-            console.log(`[YTPlayer] Found alternative: "${altTrack.title}" (${altTrack.id}), playing...`);
-            this.currentTrack.id = altTrack.id;
-            this.loadAndPlay(this.currentTrack, errSeq);
+            console.log(`[YTPlayer] Found verified alternative: "${altTrack.title}" (${altTrack.id}), playing...`);
+            const resumePos = Math.max(this.getCurrentTime() || 0, this._lastRequestedStartSeconds || 0);
+            const fallbackTrack = {
+              ...track,
+              id: altTrack.id,
+              resolvedStudioId: null,
+              _fallbackRetried: true
+            };
+            if (window.app) {
+              window.app._lastYtDurationChecked = false;
+              window.app._pendingYtLyricsRefresh = true;
+            }
+            this.loadAndPlay(fallbackTrack, errSeq, resumePos);
             return;
           }
         }
@@ -143,12 +318,13 @@ class YTPlayerManager {
       return;
     }
 
-    // If already retried or no alternative found, notify user and advance queue
+    // If already retried or no verified alternative found, notify user and advance queue
     if (window.app && window.app.showToast) {
       window.app.showToast('Lagu ini memiliki batasan pemutaran, beralih ke lagu berikutnya...', 'warning');
     }
     if (window.app && window.app.playNext) {
-      setTimeout(() => {
+      this._retryTimer = setTimeout(() => {
+        this._retryTimer = null;
         if (!this._isStopped && errSeq === this._loadSeq && (!window.app || window.app.currentAudioMode !== 'native')) {
           window.app.playNext();
         }
@@ -156,25 +332,43 @@ class YTPlayerManager {
     }
   }
 
-  loadAndPlay(track, _seq) {
-    const seq = _seq !== undefined ? _seq : ++this._loadSeq;
+  loadAndPlay(track, _seq, startSeconds = 0) {
+    this.clearRetryTimer();
+    const isFreshLoad = (_seq === undefined);
+    const seq = !isFreshLoad ? _seq : ++this._loadSeq;
     if (seq !== this._loadSeq) return;
+    if (isFreshLoad) {
+      this._networkRetryCount = 0;
+    }
+
+    const safeStart = (typeof startSeconds === 'number' && isFinite(startSeconds) && startSeconds > 0.5)
+      ? Math.floor(startSeconds)
+      : 0;
+    this._lastRequestedStartSeconds = safeStart;
 
     this.currentTrack = track;
     this._isStopped = false;
 
     if (!this.player || !this.isReady) {
-      setTimeout(() => this.loadAndPlay(track, seq), 400);
+      this._retryTimer = setTimeout(() => this.loadAndPlay(track, seq, safeStart), 400);
       return;
     }
 
     try {
       this.installPlayGuard();
       const vidId = (track.resolvedStudioId && track.resolvedStudioId.length === 11) ? track.resolvedStudioId : track.id;
-      this.player.loadVideoById({
+      const loadOpts = {
         videoId: vidId,
         suggestedQuality: 'tiny'
-      });
+      };
+      if (safeStart > 0) {
+        loadOpts.startSeconds = safeStart;
+        this._lastRawTime = safeStart;
+        this._interpolatedTime = safeStart;
+        this._lastEmittedTime = safeStart;
+        this._lastRawTimestamp = performance.now();
+      }
+      this.player.loadVideoById(loadOpts);
       if (this.player.setPlaybackQuality) {
         this.player.setPlaybackQuality('tiny');
       }
@@ -223,6 +417,7 @@ class YTPlayerManager {
   pause() {
     this._loadSeq++;
     this._isStopped = true;
+    this.clearRetryTimer();
     if (this.player && this.isReady) {
       this.isPlaying = false;
       this._isBuffering = false;
@@ -236,6 +431,9 @@ class YTPlayerManager {
   stop() {
     this._loadSeq++;
     this._isStopped = true;
+    this.clearRetryTimer();
+    this._networkRetryCount = 0;
+    this._lastRequestedStartSeconds = 0;
     this.isPlaying = false;
     this._isBuffering = false;
     this.currentTrack = null;
@@ -376,6 +574,7 @@ class YTPlayerManager {
     if (playerState === 1) {
       this.isPlaying = true;
       this._isBuffering = false;
+      this._networkRetryCount = 0;
       if (this.player && typeof this.player.setPlaybackQuality === 'function') {
         try { this.player.setPlaybackQuality('tiny'); } catch (_) {}
       }
