@@ -37,8 +37,10 @@ async function getYtdl() {
       const YtdlClass = mod.Ytdl || mod.default?.Ytdl;
       chooseFormatFn = mod.chooseFormat || mod.default?.chooseFormat;
       if (YtdlClass) {
-        const clientList = mod.Client ? [mod.Client.WebEmbedded, mod.Client.Tv, mod.Client.Mweb] : undefined;
-        ytdlInstance = clientList ? new YtdlClass({ clients: clientList }) : new YtdlClass();
+        const clientList = mod.Client
+          ? [mod.Client.VisionOS, mod.Client.WebEmbedded, mod.Client.Tv, mod.Client.Mweb].filter(Boolean)
+          : undefined;
+        ytdlInstance = (clientList && clientList.length > 0) ? new YtdlClass({ clients: clientList }) : new YtdlClass();
       }
     } catch (err) {
       console.warn('[ytdl] Could not load @distube/ytdl-core:', err.message);
@@ -2043,7 +2045,10 @@ app.get('/api/stream-audio', async (req, res) => {
   const preferStudio = req.query.preferStudio !== 'false';
   if (preferStudio && (title || videoId)) {
     try {
-      const studioTrack = await resolveStudioTrack(videoId, title, artist, duration);
+      const studioTrack = await Promise.race([
+        resolveStudioTrack(videoId, title, artist, duration),
+        new Promise(resolve => setTimeout(() => resolve(null), 2500))
+      ]);
       if (studioTrack && studioTrack.id && studioTrack.id !== videoId) {
         videoId = studioTrack.id;
         res.setHeader('X-Resolved-Studio-Id', videoId);
@@ -2136,6 +2141,17 @@ app.get('/api/stream-audio', async (req, res) => {
     }
 
     const audioStream = await ytdl.download(videoId, downloadOpts);
+    audioStream.on('error', (streamErr) => {
+      streamUrlCache.delete(videoId);
+      console.warn(`[Stream-Audio] Pipe stream error for ${videoId}:`, streamErr.message);
+      if (!res.headersSent) {
+        res.setHeader('X-Stream-Extractor-Error', '1');
+        res.setHeader('Access-Control-Expose-Headers', 'X-Stream-Extractor-Error');
+        res.status(503).json({ success: false, error: streamErr.message, extractorError: true });
+      } else if (!res.writableEnded) {
+        try { res.end(); } catch (_) {}
+      }
+    });
     audioStream.pipe(res);
 
     req.on('close', () => {
@@ -2148,7 +2164,9 @@ app.get('/api/stream-audio', async (req, res) => {
     streamUrlCache.delete(videoId);
     console.warn(`[Stream-Audio] Error for ${videoId}:`, err.message);
     if (!res.headersSent) {
-      res.status(500).json({ success: false, error: err.message });
+      res.setHeader('X-Stream-Extractor-Error', '1');
+      res.setHeader('Access-Control-Expose-Headers', 'X-Stream-Extractor-Error');
+      res.status(503).json({ success: false, error: err.message, extractorError: true });
     }
   }
 });

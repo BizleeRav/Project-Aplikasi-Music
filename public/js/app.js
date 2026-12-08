@@ -9633,6 +9633,12 @@ class App {
   async playWithSingleStreamCapture(track, streamUrl) {
     const abortCtrl = new AbortController();
     this._activeStreamAbortController = abortCtrl;
+    if (!track || this.currentTrack !== track) return;
+    if (this._streamExtractorFailedUntil && Date.now() < this._streamExtractorFailedUntil) {
+      this._isSingleStreamActive = false;
+      this.fallbackToYouTube(track, new Error('stream-extractor-cooldown'), 0);
+      return;
+    }
     this._isSingleStreamActive = true;
 
     const waitWithAbort = (ms) => new Promise((resolve) => {
@@ -9756,42 +9762,65 @@ class App {
 
     const conn = (typeof navigator !== 'undefined') ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
     const isWeakNetwork = Boolean(conn && (['slow-2g', '2g', '3g'].includes(conn.effectiveType) || (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 2)));
+    const isWifi = this.isOnWifiConnection();
     const INITIAL_RANGE_BYTES = 655360; // ~640 KB (~35-45s of Opus audio)
     const CHUNK_RANGE_BYTES = 524288;   // ~512 KB (~30s per progressive slice)
-    const BUFFER_AHEAD_TARGET_SEC = isWeakNetwork ? 40 : 30; // Buffer further ahead on weak cellular/Wi-Fi
+    const BUFFER_AHEAD_TARGET_SEC = isWifi ? 35 : (isWeakNetwork ? 30 : 25); // Keep mobile cellular quota frugal while cushioning weak networks
 
     try {
-      const MAX_INIT_RETRIES = 3;
-      const INIT_BACKOFFS = [1000, 2000, 3500];
+      const MAX_INIT_RETRIES = 2;
+      const INIT_BACKOFFS = [800, 1800];
       let resp = null;
       let lastInitErr = null;
       for (let attempt = 0; attempt <= MAX_INIT_RETRIES; attempt++) {
         if (abortCtrl.signal.aborted || this.currentTrack !== track) return;
+        const attemptAbort = new AbortController();
+        const linkAbort = () => attemptAbort.abort();
+        abortCtrl.signal.addEventListener('abort', linkAbort, { once: true });
+        const attemptTimer = setTimeout(() => attemptAbort.abort(), 8000);
         try {
           const candidateResp = await fetch(streamUrl, {
             headers: { Range: `bytes=0-${INITIAL_RANGE_BYTES - 1}` },
-            signal: abortCtrl.signal
+            signal: attemptAbort.signal
           });
           if (candidateResp.ok) {
+            this._streamExtractorFailedUntil = 0;
             resp = candidateResp;
             break;
           }
-          const isRetryableStatus = (candidateResp.status >= 500 || candidateResp.status === 429);
+          const isExtractorFailure = (
+            candidateResp.headers.get('X-Stream-Extractor-Error') === '1' ||
+            candidateResp.status === 500 ||
+            candidateResp.status === 503
+          );
+          const isRetryableStatus = (!isExtractorFailure && (candidateResp.status === 502 || candidateResp.status === 504 || candidateResp.status === 429));
           try { candidateResp.body?.cancel(); } catch (_) {}
+          if (isExtractorFailure) {
+            this._streamExtractorFailedUntil = Date.now() + 2 * 60 * 1000;
+            throw new Error(`Extractor HTTP ${candidateResp.status}`);
+          }
           if (!isRetryableStatus || attempt >= MAX_INIT_RETRIES) {
             throw new Error(`HTTP ${candidateResp.status}`);
           }
           lastInitErr = new Error(`HTTP ${candidateResp.status}`);
         } catch (fetchErr) {
-          if (fetchErr.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) {
+          if (abortCtrl.signal.aborted || this.currentTrack !== track) {
             throw fetchErr;
           }
-          lastInitErr = fetchErr;
-          if (attempt >= MAX_INIT_RETRIES) throw fetchErr;
+          if (fetchErr.name === 'AbortError' && !attemptAbort.signal.aborted) {
+            throw fetchErr;
+          }
+          lastInitErr = (fetchErr.name === 'AbortError') ? new Error('Initial stream fetch timeout (8s)') : fetchErr;
+          if ((lastInitErr.message || '').startsWith('Extractor HTTP ') || attempt >= MAX_INIT_RETRIES) {
+            throw lastInitErr;
+          }
+        } finally {
+          clearTimeout(attemptTimer);
+          abortCtrl.signal.removeEventListener('abort', linkAbort);
         }
         console.warn(`[SingleStream] Initial fetch retry (${attempt + 1}/${MAX_INIT_RETRIES})...`, lastInitErr?.message || '');
         await waitForOnline(15000);
-        await waitWithAbort(INIT_BACKOFFS[attempt] || 3500);
+        await waitWithAbort(INIT_BACKOFFS[attempt] || 1800);
       }
       if (!resp) throw (lastInitErr || new Error('Failed to fetch initial audio slice'));
 
@@ -9890,9 +9919,15 @@ class App {
                 const playPromise = this.nativeAudio.play();
                 if (playPromise !== undefined) {
                   playPromise.then(() => this.updatePlayState(true)).catch(err => {
-                    if (err.name !== 'AbortError') {
-                      console.warn('[SingleStream MSE] Play error:', err);
+                    if (err.name === 'AbortError' || abortCtrl.signal.aborted || this.currentTrack !== track) return;
+                    if (err.name === 'NotAllowedError') {
+                      this.updatePlayState(false);
+                      if (typeof this.showToast === 'function') {
+                        this.showToast('Ketuk tombol Play untuk melanjutkan audio', 'info');
+                      }
+                      return;
                     }
+                    console.warn('[SingleStream MSE] Play error:', err);
                   });
                 }
               }

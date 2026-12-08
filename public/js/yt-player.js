@@ -19,6 +19,7 @@ class YTPlayerManager {
     this._interpolatedTime = 0;
     this._networkRetryCount = 0;
     this._retryTimer = null;
+    this._unstartedWatchdog = null;
     this._lastRequestedStartSeconds = 0;
     this.initYouTubeIFrameAPI();
   }
@@ -108,7 +109,15 @@ class YTPlayerManager {
     this.player._playGuardInstalled = true;
   }
 
+  clearUnstartedWatchdog() {
+    if (this._unstartedWatchdog) {
+      clearTimeout(this._unstartedWatchdog);
+      this._unstartedWatchdog = null;
+    }
+  }
+
   clearRetryTimer() {
+    this.clearUnstartedWatchdog();
     if (this._retryTimer) {
       clearTimeout(this._retryTimer);
       this._retryTimer = null;
@@ -383,6 +392,32 @@ class YTPlayerManager {
       this.startProgressTracker();
       this.updateMediaSession(track);
 
+      // Watchdog for mobile WebView/4G+: if YT player stalls in unstarted (-1) or cued (5), nudge playVideo() and retry once
+      this._unstartedWatchdog = setTimeout(() => {
+        this._unstartedWatchdog = null;
+        if (this._isStopped || seq !== this._loadSeq || (window.app && window.app.currentAudioMode === 'native') || !this.player || !this.isReady) {
+          return;
+        }
+        const st = typeof this.player.getPlayerState === 'function' ? this.player.getPlayerState() : -1;
+        if (st === -1 || st === 5) {
+          console.warn(`[YTPlayer] Playback stalled in state ${st}, nudging playVideo()...`);
+          try { this.player.playVideo(); } catch (_) {}
+          this._unstartedWatchdog = setTimeout(() => {
+            this._unstartedWatchdog = null;
+            if (this._isStopped || seq !== this._loadSeq || (window.app && window.app.currentAudioMode === 'native') || !this.player || !this.isReady) {
+              return;
+            }
+            const st2 = typeof this.player.getPlayerState === 'function' ? this.player.getPlayerState() : -1;
+            const online = (typeof navigator === 'undefined' || navigator.onLine !== false);
+            if (st2 === -1 && online && this._networkRetryCount < 2) {
+              this._networkRetryCount++;
+              console.warn(`[YTPlayer] Still unstarted (-1), reloading track (${this._networkRetryCount}/2)...`);
+              this.loadAndPlay(track, seq, safeStart);
+            }
+          }, 4500);
+        }
+      }, 3500);
+
       // Trigger Visualizer
       if (window.audioEngine) {
         window.audioEngine.isSimulatedVisualizer = true;
@@ -571,6 +606,9 @@ class YTPlayerManager {
     this._interpolatedTime = curRaw;
 
     // YT.PlayerState: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
+    if (playerState === 1 || playerState === 2 || playerState === 0) {
+      this.clearUnstartedWatchdog();
+    }
     if (playerState === 1) {
       this.isPlaying = true;
       this._isBuffering = false;
