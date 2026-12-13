@@ -1768,6 +1768,25 @@
     padding: 12px 14px max(20px, var(--mobile-safe-bottom)) !important;
   }
 
+  .spatial-orbit-radar-wrap,
+  .orbit-auto-btn {
+    display: none !important;
+  }
+
+  .spatial-orbit-card {
+    padding: 9px 10px !important;
+    gap: 8px !important;
+  }
+
+  .orbit-mode-btn {
+    padding: 7px 6px !important;
+    font-size: 0.74rem !important;
+  }
+
+  .orbit-speed-btn {
+    padding: 5px 4px !important;
+  }
+
   .modal-overlay {
     padding: 12px !important;
   }

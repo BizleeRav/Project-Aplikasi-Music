@@ -147,6 +147,86 @@ class AudioEngine {
     this.currentBass = initPreset.bass;
     this.spatialWidth = initPreset.width;
     this.currentPlaybackMode = 'native';
+
+    // Spatial Orbit Audio (8D / 10D / 16D) - always resets to 'off' on app launch
+    this.orbitMode = 'off';
+    this.orbitSpeed = 'normal';
+    this.orbitManualActive = false;
+    this.orbitManualPos = { x: 0, z: -1 };
+    this.orbitNodesReady = false;
+    this.orbitDryGain = null;
+    this.orbitWetGain = null;
+    this.orbitLowPass = null;
+    this.orbitHighPass = null;
+    this.orbitSubGain = null;
+    this.orbitPanner = null;
+    this.orbitPannerGain = null;
+    this.orbitReverbConvolver = null;
+    this.orbitReverbFilter = null;
+    this.orbitReverbGain = null;
+    this.orbitSumNode = null;
+    this.orbitOscX = null;
+    this.orbitOscY = null;
+    this.orbitOscZ = null;
+    this.orbitGainX = null;
+    this.orbitGainY = null;
+    this.orbitGainZ = null;
+    this.orbitSinWave = null;
+    this.orbitCosWave = null;
+    this.orbitLfoGen = 0;
+    this.orbitFallbackTimer = null;
+    this.orbitPhaseOffset = 0;
+    this.orbitPhaseAnchorTime = 0;
+    this.orbitCurrentFreq = 0.115;
+    this.orbitRadarRafId = null;
+    this.orbitTrail = [];
+    this._orbitAnalyserBuf = null;
+    this.orbitSpeeds = {
+      chill: 0.065,
+      normal: 0.115,
+      dynamic: 0.19
+    };
+    this.orbitConfigs = {
+      '8d': {
+        rx: 1.65,
+        ry: 0,
+        rz: 1.65,
+        zBase: 0,
+        zFreqMult: 1,
+        zWave: 'cos',
+        yFreqMult: 1,
+        reverb: this.isMobile ? 0.13 : 0.16,
+        panGain: 1.12,
+        color: '#06b6d4',
+        label: '8D'
+      },
+      '10d': {
+        rx: 1.95,
+        ry: 0.72,
+        rz: 1.35,
+        zBase: -0.55,
+        zFreqMult: 1,
+        zWave: 'cos',
+        yFreqMult: 2,
+        reverb: this.isMobile ? 0.18 : 0.23,
+        panGain: 1.16,
+        color: '#a855f7',
+        label: '10D'
+      },
+      '16d': {
+        rx: 2.15,
+        ry: 0.92,
+        rz: 1.85,
+        zBase: -0.20,
+        zFreqMult: 2,
+        zWave: 'sin',
+        yFreqMult: 1.5,
+        reverb: this.isMobile ? 0.23 : 0.29,
+        panGain: 1.20,
+        color: '#ec4899',
+        label: '16D'
+      }
+    };
   }
 
   getPresetTable() {
@@ -411,8 +491,103 @@ class AudioEngine {
           postMerger = this.stereoPanner;
         }
 
+        // 4a. SPATIAL ORBIT STAGE (8D / 10D / 16D Parallel Bypass with Sub-Bass Mono Lock)
+        this.orbitDryGain = this.audioCtx.createGain();
+        this.orbitDryGain.gain.value = 1.0;
+        this.orbitWetGain = this.audioCtx.createGain();
+        this.orbitWetGain.gain.value = 0.0;
+        this.orbitSumNode = this.audioCtx.createGain();
+        this.orbitSumNode.gain.value = 1.0;
+
+        this.orbitLowPass = this.audioCtx.createBiquadFilter();
+        this.orbitLowPass.type = 'lowpass';
+        this.orbitLowPass.frequency.value = 120;
+        this.orbitLowPass.Q.value = 0.707;
+
+        this.orbitSubGain = this.audioCtx.createGain();
+        this.orbitSubGain.gain.value = 1.0;
+
+        this.orbitHighPass = this.audioCtx.createBiquadFilter();
+        this.orbitHighPass.type = 'highpass';
+        this.orbitHighPass.frequency.value = 120;
+        this.orbitHighPass.Q.value = 0.707;
+
+        this.orbitPanner = this.audioCtx.createPanner();
+        this.orbitPanner.panningModel = 'HRTF';
+        this.orbitPanner.distanceModel = 'inverse';
+        this.orbitPanner.refDistance = 1.0;
+        this.orbitPanner.maxDistance = 12.0;
+        this.orbitPanner.rolloffFactor = 0.65;
+        this.orbitPanner.coneInnerAngle = 360;
+        this.orbitPanner.coneOuterAngle = 360;
+        if ('positionX' in this.orbitPanner) {
+          this.orbitPanner.positionX.value = 0;
+          this.orbitPanner.positionY.value = 0;
+          this.orbitPanner.positionZ.value = -1.65;
+        } else if (typeof this.orbitPanner.setPosition === 'function') {
+          this.orbitPanner.setPosition(0, 0, -1.65);
+        }
+
+        this.orbitPannerGain = this.audioCtx.createGain();
+        this.orbitPannerGain.gain.value = 1.12;
+
+        this.orbitReverbConvolver = this.audioCtx.createConvolver();
+        this.orbitReverbFilter = this.audioCtx.createBiquadFilter();
+        this.orbitReverbFilter.type = 'lowpass';
+        this.orbitReverbFilter.frequency.value = 5200;
+        this.orbitReverbFilter.Q.value = 0.707;
+
+        this.orbitReverbGain = this.audioCtx.createGain();
+        this.orbitReverbGain.gain.value = 0.0;
+
+        // Wire Parallel Bypass (100% transparent when orbitMode === 'off')
+        postMerger.connect(this.orbitDryGain);
+        this.orbitDryGain.connect(this.orbitSumNode);
+
+        postMerger.connect(this.orbitWetGain);
+        this.orbitWetGain.connect(this.orbitLowPass);
+        this.orbitLowPass.connect(this.orbitSubGain);
+        this.orbitSubGain.connect(this.orbitSumNode);
+
+        this.orbitWetGain.connect(this.orbitHighPass);
+        this.orbitHighPass.connect(this.orbitPanner);
+        this.orbitPanner.connect(this.orbitPannerGain);
+        this.orbitPannerGain.connect(this.orbitSumNode);
+
+        this.orbitHighPass.connect(this.orbitReverbConvolver);
+        this.orbitReverbConvolver.connect(this.orbitReverbFilter);
+        this.orbitReverbFilter.connect(this.orbitReverbGain);
+        this.orbitReverbGain.connect(this.orbitSumNode);
+
+        // Quadrature LFO Waves & Position Modulation Gains
+        this.orbitSinWave = this.audioCtx.createPeriodicWave(
+          new Float32Array([0, 0]),
+          new Float32Array([0, 1]),
+          { disableNormalization: false }
+        );
+        this.orbitCosWave = this.audioCtx.createPeriodicWave(
+          new Float32Array([0, 1]),
+          new Float32Array([0, 0]),
+          { disableNormalization: false }
+        );
+
+        this.orbitGainX = this.audioCtx.createGain();
+        this.orbitGainX.gain.value = 0;
+        this.orbitGainY = this.audioCtx.createGain();
+        this.orbitGainY.gain.value = 0;
+        this.orbitGainZ = this.audioCtx.createGain();
+        this.orbitGainZ.gain.value = 0;
+
+        if ('positionX' in this.orbitPanner) {
+          this.orbitGainX.connect(this.orbitPanner.positionX);
+          this.orbitGainY.connect(this.orbitPanner.positionY);
+          this.orbitGainZ.connect(this.orbitPanner.positionZ);
+        }
+
+        this.orbitNodesReady = true;
+
         // Pipe through Headroom Compensator -> Studio Bus Glue Compressor -> Analyser -> True Peak Limiter -> Soft Clipper -> Master Gain
-        postMerger.connect(this.preGainNode);
+        this.orbitSumNode.connect(this.preGainNode);
         this.preGainNode.connect(this.glueCompressor);
         this.glueCompressor.connect(this.analyser);
         this.analyser.connect(this.peakLimiter);
@@ -438,6 +613,11 @@ class AudioEngine {
       // On mobile, sync sliders to Mobile Acoustic Profile defaults
       if (this.isMobile) {
         this.applyPreset(this.activePresetName || 'dolby');
+      }
+
+      // If user selected 8D/10D/16D before first playback initialized AudioContext, apply now
+      if (this.orbitMode !== 'off') {
+        this.applyOrbitAudioParams();
       }
 
       // Draw initial EQ curve
@@ -1544,6 +1724,547 @@ class AudioEngine {
       ctx.fill();
       ctx.restore();
     }
+  }
+
+  // =========================================================================
+  // SPATIAL ORBIT AUDIO (8D / 10D / 16D) + DESKTOP RADAR VISUALIZER
+  // =========================================================================
+
+  createOrbitImpulseResponse() {
+    if (!this.audioCtx) return null;
+    const sampleRate = this.audioCtx.sampleRate || 44100;
+    const duration = this.isMobile ? 0.85 : 1.35;
+    const decay = this.isMobile ? 3.2 : 2.7;
+    const length = Math.max(1, Math.floor(sampleRate * duration));
+    const preDelaySamples = Math.floor(sampleRate * 0.012);
+    const fadeInSamples = Math.floor(sampleRate * 0.015);
+    const buffer = this.audioCtx.createBuffer(2, length, sampleRate);
+
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < length; i++) {
+        if (i < preDelaySamples) {
+          data[i] = 0;
+          continue;
+        }
+        const rel = i - preDelaySamples;
+        const t = rel / Math.max(1, length - preDelaySamples);
+        const attack = rel < fadeInSamples ? (rel / Math.max(1, fadeInSamples)) : 1.0;
+        const env = Math.pow(1 - t, decay) * attack;
+        const white = Math.random() * 2 - 1;
+        lp = lp * 0.65 + white * 0.35;
+        data[i] = lp * env * 0.65;
+      }
+    }
+    return buffer;
+  }
+
+  ensureOrbitReverbReady() {
+    if (!this.orbitNodesReady || !this.orbitReverbConvolver) return;
+    if (!this.orbitReverbConvolver.buffer) {
+      this.orbitReverbConvolver.buffer = this.createOrbitImpulseResponse();
+    }
+  }
+
+  ensureOrbitLfosRunning(cfg, freq) {
+    if (!this.audioCtx || !this.orbitNodesReady) return;
+    const now = this.audioCtx.currentTime || 0;
+
+    if (!('positionX' in this.orbitPanner)) {
+      this.orbitPhaseOffset = (this.orbitPhaseOffset + (now - this.orbitPhaseAnchorTime) * 2 * Math.PI * this.orbitCurrentFreq) % (Math.PI * 2);
+      this.orbitPhaseAnchorTime = now;
+      this.orbitCurrentFreq = freq;
+      if (!this.orbitFallbackTimer) {
+        this.orbitFallbackTimer = setInterval(() => {
+          if (!this.orbitNodesReady || this.orbitMode === 'off' || this.orbitManualActive) return;
+          const activeCfg = this.orbitConfigs[this.orbitMode];
+          if (!activeCfg || typeof this.orbitPanner.setPosition !== 'function') return;
+          const { nx, ny, nz } = this.getOrbitInstantCoords();
+          this.orbitPanner.setPosition(nx * activeCfg.rx, ny * activeCfg.ry, activeCfg.zBase + nz * activeCfg.rz);
+        }, 33);
+      }
+      return;
+    }
+
+    const isRunning = Boolean(this.orbitOscX && this.orbitOscY && this.orbitOscZ);
+    if (!isRunning) {
+      this.orbitLfoGen++;
+      this.orbitOscX = this.audioCtx.createOscillator();
+      this.orbitOscY = this.audioCtx.createOscillator();
+      this.orbitOscZ = this.audioCtx.createOscillator();
+
+      this.orbitOscX.setPeriodicWave(this.orbitSinWave);
+      this.orbitOscY.setPeriodicWave(this.orbitSinWave);
+      this.orbitOscZ.setPeriodicWave(cfg.zWave === 'sin' ? this.orbitSinWave : this.orbitCosWave);
+
+      this.orbitOscX.frequency.setValueAtTime(freq, now);
+      this.orbitOscY.frequency.setValueAtTime(freq * cfg.yFreqMult, now);
+      this.orbitOscZ.frequency.setValueAtTime(freq * cfg.zFreqMult, now);
+
+      this.orbitOscX.connect(this.orbitGainX);
+      this.orbitOscY.connect(this.orbitGainY);
+      this.orbitOscZ.connect(this.orbitGainZ);
+
+      this.orbitOscX.start(now);
+      this.orbitOscY.start(now);
+      this.orbitOscZ.start(now);
+
+      this.orbitPhaseOffset = 0;
+      this.orbitPhaseAnchorTime = now;
+      this.orbitCurrentFreq = freq;
+    } else {
+      this.orbitPhaseOffset = (this.orbitPhaseOffset + (now - this.orbitPhaseAnchorTime) * 2 * Math.PI * this.orbitCurrentFreq) % (Math.PI * 2);
+      this.orbitPhaseAnchorTime = now;
+      this.orbitCurrentFreq = freq;
+
+      this.orbitOscZ.setPeriodicWave(cfg.zWave === 'sin' ? this.orbitSinWave : this.orbitCosWave);
+      this.orbitOscX.frequency.setTargetAtTime(freq, now, 0.06);
+      this.orbitOscY.frequency.setTargetAtTime(freq * cfg.yFreqMult, now, 0.06);
+      this.orbitOscZ.frequency.setTargetAtTime(freq * cfg.zFreqMult, now, 0.06);
+    }
+
+    this.orbitGainX.gain.cancelScheduledValues(now);
+    this.orbitGainY.gain.cancelScheduledValues(now);
+    this.orbitGainZ.gain.cancelScheduledValues(now);
+    this.orbitGainX.gain.setTargetAtTime(cfg.rx, now, 0.06);
+    this.orbitGainY.gain.setTargetAtTime(cfg.ry, now, 0.06);
+    this.orbitGainZ.gain.setTargetAtTime(cfg.rz, now, 0.06);
+
+    this.orbitPanner.positionX.cancelScheduledValues(now);
+    this.orbitPanner.positionY.cancelScheduledValues(now);
+    this.orbitPanner.positionZ.cancelScheduledValues(now);
+    this.orbitPanner.positionX.setTargetAtTime(0, now, 0.06);
+    this.orbitPanner.positionY.setTargetAtTime(0, now, 0.06);
+    this.orbitPanner.positionZ.setTargetAtTime(cfg.zBase, now, 0.06);
+  }
+
+  stopOrbitLfosDelayed() {
+    if (this.orbitFallbackTimer) {
+      clearInterval(this.orbitFallbackTimer);
+      this.orbitFallbackTimer = null;
+    }
+    const now = this.audioCtx ? (this.audioCtx.currentTime || 0) : 0;
+    if (this.orbitGainX && this.orbitGainY && this.orbitGainZ) {
+      this.orbitGainX.gain.cancelScheduledValues(now);
+      this.orbitGainY.gain.cancelScheduledValues(now);
+      this.orbitGainZ.gain.cancelScheduledValues(now);
+      this.orbitGainX.gain.setTargetAtTime(0, now, 0.04);
+      this.orbitGainY.gain.setTargetAtTime(0, now, 0.04);
+      this.orbitGainZ.gain.setTargetAtTime(0, now, 0.04);
+    }
+    const gen = ++this.orbitLfoGen;
+    const oscs = [this.orbitOscX, this.orbitOscY, this.orbitOscZ];
+    if (oscs.some(Boolean)) {
+      setTimeout(() => {
+        if (this.orbitLfoGen !== gen) return;
+        oscs.forEach(osc => {
+          if (!osc) return;
+          try { osc.stop(); } catch (_) {}
+          try { osc.disconnect(); } catch (_) {}
+        });
+        if (this.orbitOscX === oscs[0]) this.orbitOscX = null;
+        if (this.orbitOscY === oscs[1]) this.orbitOscY = null;
+        if (this.orbitOscZ === oscs[2]) this.orbitOscZ = null;
+      }, 180);
+    }
+  }
+
+  applyOrbitAudioParams() {
+    if (!this.audioCtx || !this.orbitNodesReady) return;
+    const now = this.audioCtx.currentTime || 0;
+
+    if (this.orbitMode === 'off') {
+      this.orbitDryGain.gain.cancelScheduledValues(now);
+      this.orbitWetGain.gain.cancelScheduledValues(now);
+      this.orbitReverbGain.gain.cancelScheduledValues(now);
+      this.orbitDryGain.gain.setTargetAtTime(1.0, now, 0.04);
+      this.orbitWetGain.gain.setTargetAtTime(0.0, now, 0.04);
+      this.orbitReverbGain.gain.setTargetAtTime(0.0, now, 0.04);
+      this.stopOrbitLfosDelayed();
+      return;
+    }
+
+    const cfg = this.orbitConfigs[this.orbitMode];
+    if (!cfg) return;
+    this.ensureOrbitReverbReady();
+
+    this.orbitDryGain.gain.cancelScheduledValues(now);
+    this.orbitWetGain.gain.cancelScheduledValues(now);
+    this.orbitPannerGain.gain.cancelScheduledValues(now);
+    this.orbitReverbGain.gain.cancelScheduledValues(now);
+
+    this.orbitDryGain.gain.setTargetAtTime(0.0, now, 0.045);
+    this.orbitWetGain.gain.setTargetAtTime(1.0, now, 0.045);
+    this.orbitPannerGain.gain.setTargetAtTime(cfg.panGain, now, 0.06);
+    this.orbitReverbGain.gain.setTargetAtTime(cfg.reverb, now, 0.06);
+
+    if (this.orbitManualActive) {
+      this.stopOrbitLfosDelayed();
+      const px = this.orbitManualPos.x * 2.0;
+      const pz = this.orbitManualPos.z * 2.0;
+      if ('positionX' in this.orbitPanner) {
+        this.orbitPanner.positionX.cancelScheduledValues(now);
+        this.orbitPanner.positionY.cancelScheduledValues(now);
+        this.orbitPanner.positionZ.cancelScheduledValues(now);
+        this.orbitPanner.positionX.setTargetAtTime(px, now, 0.035);
+        this.orbitPanner.positionY.setTargetAtTime(0, now, 0.035);
+        this.orbitPanner.positionZ.setTargetAtTime(pz, now, 0.035);
+      } else if (typeof this.orbitPanner.setPosition === 'function') {
+        this.orbitPanner.setPosition(px, 0, pz);
+      }
+      return;
+    }
+
+    const freq = this.orbitSpeeds[this.orbitSpeed] || this.orbitSpeeds.normal;
+    this.ensureOrbitLfosRunning(cfg, freq);
+  }
+
+  getOrbitInstantCoords() {
+    if (this.orbitMode === 'off') {
+      return { nx: 0, ny: 0, nz: -0.78 };
+    }
+    if (this.orbitManualActive) {
+      return { nx: this.orbitManualPos.x, ny: 0, nz: this.orbitManualPos.z };
+    }
+    const cfg = this.orbitConfigs[this.orbitMode] || this.orbitConfigs['8d'];
+    const now = this.audioCtx ? (this.audioCtx.currentTime || 0) : (performance.now() * 0.001);
+    const phase = this.orbitPhaseOffset + (now - this.orbitPhaseAnchorTime) * 2 * Math.PI * this.orbitCurrentFreq;
+    const rawX = Math.sin(phase);
+    const rawZ = cfg.zWave === 'sin'
+      ? Math.sin(phase * cfg.zFreqMult)
+      : Math.cos(phase * cfg.zFreqMult);
+    const rawY = cfg.ry > 0 ? Math.sin(phase * cfg.yFreqMult) : 0;
+
+    // Normalize into [-1, 1] radar disk coordinates matching PannerNode position
+    const maxScale = Math.max(cfg.rx, Math.abs(cfg.zBase) + cfg.rz, 1);
+    return {
+      nx: (rawX * cfg.rx) / maxScale,
+      ny: rawY,
+      nz: (cfg.zBase + rawZ * cfg.rz) / maxScale
+    };
+  }
+
+  setOrbitMode(mode) {
+    const valid = ['off', '8d', '10d', '16d'];
+    const next = valid.includes(mode) ? mode : 'off';
+    this.orbitMode = next;
+    this.orbitManualActive = false;
+    this.orbitTrail = [];
+
+    if (next !== 'off') {
+      this.resume();
+    }
+    this.applyOrbitAudioParams();
+    this.syncOrbitUi();
+    if (!this.isMobile) {
+      this.syncOrbitRadarLoop();
+    }
+  }
+
+  setOrbitSpeed(speed) {
+    const valid = ['chill', 'normal', 'dynamic'];
+    this.orbitSpeed = valid.includes(speed) ? speed : 'normal';
+    if (this.orbitMode !== 'off' && !this.orbitManualActive) {
+      this.applyOrbitAudioParams();
+    }
+    this.syncOrbitUi();
+  }
+
+  setOrbitManualPosition(nx, nz) {
+    const mag = Math.hypot(nx, nz);
+    const clampedX = mag > 1 ? nx / mag : nx;
+    const clampedZ = mag > 1 ? nz / mag : nz;
+    if (this.orbitMode === 'off') {
+      this.orbitMode = '8d';
+      this.resume();
+    }
+    this.orbitManualActive = true;
+    this.orbitManualPos = { x: clampedX, z: clampedZ };
+    this.orbitTrail = [];
+    this.applyOrbitAudioParams();
+    this.syncOrbitUi();
+    if (!this.isMobile) {
+      this.drawOrbitRadar();
+    }
+  }
+
+  resumeAutoOrbit() {
+    this.orbitManualActive = false;
+    this.orbitTrail = [];
+    this.applyOrbitAudioParams();
+    this.syncOrbitUi();
+    if (!this.isMobile) {
+      this.syncOrbitRadarLoop();
+    }
+  }
+
+  syncOrbitUi() {
+    if (typeof document === 'undefined') return;
+    const mode = this.orbitMode;
+    const speed = this.orbitSpeed;
+
+    document.querySelectorAll('.orbit-mode-btn').forEach(btn => {
+      const m = btn.getAttribute('data-orbit-mode');
+      btn.classList.toggle('active', m === mode);
+    });
+
+    document.querySelectorAll('.orbit-speed-btn').forEach(btn => {
+      const s = btn.getAttribute('data-orbit-speed');
+      btn.classList.toggle('active', s === speed);
+    });
+
+    const statusText = mode === 'off'
+      ? 'OFF'
+      : (this.orbitManualActive ? `${mode.toUpperCase()} • MANUAL` : `${mode.toUpperCase()} • ${speed.toUpperCase()}`);
+
+    ['eq-orbit-status', 'cinema-orbit-status'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = statusText;
+      el.classList.remove('mode-8d', 'mode-10d', 'mode-16d');
+      if (mode !== 'off') {
+        el.classList.add(`mode-${mode}`);
+      }
+    });
+
+    ['eq-orbit-auto-btn', 'cinema-orbit-auto-btn'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.style.display = (mode !== 'off' && this.orbitManualActive && !this.isMobile) ? 'inline-flex' : 'none';
+      }
+    });
+
+    ['eq-orbit-pill', 'cinema-orbit-pill'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (mode === 'off') {
+        el.textContent = '';
+        el.className = 'orbit-mode-pill';
+      } else {
+        el.textContent = mode.toUpperCase();
+        el.className = `orbit-mode-pill active mode-${mode}`;
+      }
+    });
+
+    const eqBtn = document.getElementById('btn-toggle-eq');
+    if (eqBtn) eqBtn.classList.toggle('orbit-active', mode !== 'off');
+    const cinemaEqBtn = document.getElementById('cinema-btn-eq');
+    if (cinemaEqBtn) cinemaEqBtn.classList.toggle('orbit-active', mode !== 'off');
+  }
+
+  getLiveOrbitBassEnergy() {
+    if (!this.analyser) return 0;
+    try {
+      if (!this._orbitAnalyserBuf || this._orbitAnalyserBuf.length !== this.analyser.frequencyBinCount) {
+        this._orbitAnalyserBuf = new Uint8Array(this.analyser.frequencyBinCount);
+      }
+      this.analyser.getByteFrequencyData(this._orbitAnalyserBuf);
+      let sum = 0;
+      const bins = Math.min(8, this._orbitAnalyserBuf.length);
+      for (let i = 0; i < bins; i++) sum += this._orbitAnalyserBuf[i];
+      return bins ? (sum / (bins * 255)) : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  drawOrbitRadar() {
+    if (this.isMobile || typeof document === 'undefined') return;
+    const eqDrawer = document.getElementById('eq-drawer');
+    const cinemaDrawer = document.getElementById('cinema-eq-drawer');
+    const targets = [];
+    if (eqDrawer && eqDrawer.classList.contains('active')) {
+      const c = document.getElementById('eq-orbit-radar');
+      if (c) targets.push(c);
+    }
+    if (cinemaDrawer && cinemaDrawer.classList.contains('active')) {
+      const c = document.getElementById('cinema-orbit-radar');
+      if (c) targets.push(c);
+    }
+    if (!targets.length) return;
+
+    const { nx, ny, nz } = this.getOrbitInstantCoords();
+    const isOff = this.orbitMode === 'off';
+    const cfg = this.orbitConfigs[this.orbitMode];
+    const accent = cfg ? cfg.color : '#64748b';
+    const bass = isOff ? 0 : this.getLiveOrbitBassEnergy();
+
+    if (!isOff && !this.orbitManualActive) {
+      this.orbitTrail.push({ nx, nz });
+      if (this.orbitTrail.length > 18) this.orbitTrail.shift();
+    } else if (isOff || this.orbitManualActive) {
+      this.orbitTrail.length = 0;
+    }
+
+    const size = 112;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const outerR = size * 0.41;
+
+    targets.forEach(canvas => {
+      const targetPx = Math.round(size * dpr);
+      if (canvas.width !== targetPx || canvas.height !== targetPx) {
+        canvas.width = targetPx;
+        canvas.height = targetPx;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, size, size);
+
+      // Background subtle radial depth
+      const bgGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, outerR + 6);
+      bgGrad.addColorStop(0, isOff ? 'rgba(30, 41, 59, 0.55)' : `${accent}22`);
+      bgGrad.addColorStop(1, 'rgba(7, 11, 20, 0.85)');
+      ctx.fillStyle = bgGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR + 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Concentric radar rings & crosshairs
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.lineWidth = 1;
+      [outerR, outerR * 0.58].forEach((r, idx) => {
+        ctx.beginPath();
+        ctx.setLineDash(idx === 1 ? [3, 3] : []);
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.beginPath();
+      ctx.moveTo(cx - outerR, cy); ctx.lineTo(cx + outerR, cy);
+      ctx.moveTo(cx, cy - outerR); ctx.lineTo(cx, cy + outerR);
+      ctx.stroke();
+
+      // Trajectory preview path for active mode
+      if (!isOff && cfg) {
+        const maxScale = Math.max(cfg.rx, Math.abs(cfg.zBase) + cfg.rz, 1);
+        ctx.save();
+        ctx.strokeStyle = `${accent}44`;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        const steps = 48;
+        for (let i = 0; i <= steps; i++) {
+          const p = (i / steps) * Math.PI * 2;
+          const pxRaw = Math.sin(p);
+          const pzRaw = cfg.zWave === 'sin' ? Math.sin(p * cfg.zFreqMult) : Math.cos(p * cfg.zFreqMult);
+          const px = cx + ((pxRaw * cfg.rx) / maxScale) * outerR * 0.88;
+          const py = cy + ((cfg.zBase + pzRaw * cfg.rz) / maxScale) * outerR * 0.88;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Direction micro labels (F / B / L / R)
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.font = '700 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('F', cx, cy - outerR + 6);
+      ctx.fillText('B', cx, cy + outerR - 6);
+      ctx.fillText('L', cx - outerR + 6, cy);
+      ctx.fillText('R', cx + outerR - 6, cy);
+
+      // Center listener / headphone icon
+      ctx.strokeStyle = isOff ? 'rgba(148, 163, 184, 0.55)' : '#e2e8f0';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6.5, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.stroke();
+      ctx.fillStyle = isOff ? 'rgba(148, 163, 184, 0.45)' : accent;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(cx - 8.5, cy - 1, 3, 5.5, 1.5) : ctx.rect(cx - 8.5, cy - 1, 3, 5.5);
+      ctx.roundRect ? ctx.roundRect(cx + 5.5, cy - 1, 3, 5.5, 1.5) : ctx.rect(cx + 5.5, cy - 1, 3, 5.5);
+      ctx.fill();
+
+      // Comet trail
+      for (let i = 0; i < this.orbitTrail.length; i++) {
+        const pt = this.orbitTrail[i];
+        const ratio = (i + 1) / this.orbitTrail.length;
+        const tx = cx + pt.nx * outerR * 0.88;
+        const ty = cy + pt.nz * outerR * 0.88;
+        ctx.globalAlpha = ratio * 0.45;
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 1.4 + ratio * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Active Orb
+      const orbX = cx + nx * outerR * 0.88;
+      const orbY = cy + nz * outerR * 0.88;
+      const orbRadius = isOff ? 4.2 : (5.2 + ny * 1.1 + bass * 2.4);
+
+      if (!isOff) {
+        const glow = ctx.createRadialGradient(orbX, orbY, 1, orbX, orbY, orbRadius * 2.7);
+        glow.addColorStop(0, '#ffffff');
+        glow.addColorStop(0.35, accent);
+        glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(orbX, orbY, orbRadius * 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = isOff ? '#64748b' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(orbX, orbY, Math.max(3, orbRadius * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    });
+  }
+
+  syncOrbitRadarLoop() {
+    if (this.isMobile || typeof document === 'undefined') {
+      if (this.orbitRadarRafId) {
+        cancelAnimationFrame(this.orbitRadarRafId);
+        this.orbitRadarRafId = null;
+      }
+      return;
+    }
+
+    const eqDrawer = document.getElementById('eq-drawer');
+    const cinemaDrawer = document.getElementById('cinema-eq-drawer');
+    const anyDrawerOpen = Boolean(
+      (eqDrawer && eqDrawer.classList.contains('active')) ||
+      (cinemaDrawer && cinemaDrawer.classList.contains('active'))
+    );
+
+    if (!anyDrawerOpen || this.orbitMode === 'off') {
+      if (this.orbitRadarRafId) {
+        cancelAnimationFrame(this.orbitRadarRafId);
+        this.orbitRadarRafId = null;
+      }
+      if (anyDrawerOpen) {
+        this.drawOrbitRadar();
+      }
+      return;
+    }
+
+    if (this.orbitRadarRafId) return;
+    const tick = () => {
+      const eqOpen = Boolean(eqDrawer && eqDrawer.classList.contains('active'));
+      const cinOpen = Boolean(cinemaDrawer && cinemaDrawer.classList.contains('active'));
+      if (this.isMobile || this.orbitMode === 'off' || (!eqOpen && !cinOpen)) {
+        this.orbitRadarRafId = null;
+        if (eqOpen || cinOpen) this.drawOrbitRadar();
+        return;
+      }
+      this.drawOrbitRadar();
+      this.orbitRadarRafId = requestAnimationFrame(tick);
+    };
+    this.orbitRadarRafId = requestAnimationFrame(tick);
   }
 }
 

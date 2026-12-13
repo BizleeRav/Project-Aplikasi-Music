@@ -2247,10 +2247,16 @@ class App {
           window.audioEngine.drawEqCurve();
           this.updateEqStatusBanner();
         }
+        if (window.audioEngine) {
+          window.audioEngine.syncOrbitRadarLoop();
+        }
       });
     }
     if (closeEqBtn && eqDrawer) {
-      closeEqBtn.addEventListener('click', () => eqDrawer.classList.remove('active'));
+      closeEqBtn.addEventListener('click', () => {
+        eqDrawer.classList.remove('active');
+        if (window.audioEngine) window.audioEngine.syncOrbitRadarLoop();
+      });
     }
 
     // EQ Preset Buttons
@@ -2326,6 +2332,9 @@ class App {
           window.audioEngine.drawEqCurve();
         }
       }
+      if (window.audioEngine) {
+        window.audioEngine.syncOrbitRadarLoop();
+      }
     };
 
     if (btnCinemaOpenDsp) {
@@ -2346,6 +2355,7 @@ class App {
       btnCloseCinemaEq.addEventListener('click', (e) => {
         e.stopPropagation();
         if (cinemaEqDrawer) cinemaEqDrawer.classList.remove('active');
+        if (window.audioEngine) window.audioEngine.syncOrbitRadarLoop();
       });
     }
 
@@ -2392,6 +2402,86 @@ class App {
           }
         });
       }
+    }
+
+    // Spatial Orbit Audio (8D / 10D / 16D) Controls & Desktop Interactive Radar
+    if (window.audioEngine) {
+      if (window.audioEngine.isMobile && document.body) {
+        document.body.classList.add('orbit-no-visual');
+      }
+
+      document.querySelectorAll('.orbit-mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-orbit-mode') || 'off';
+          window.audioEngine.setOrbitMode(mode);
+          if (mode !== 'off') {
+            this.showToast(`🎧 Mode ${mode.toUpperCase()} Orbit aktif (disarankan pakai headphone)`, 'info');
+          } else {
+            this.showToast('Spatial Orbit dimatikan', 'info');
+          }
+        });
+      });
+
+      document.querySelectorAll('.orbit-speed-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const speed = btn.getAttribute('data-orbit-speed') || 'normal';
+          window.audioEngine.setOrbitSpeed(speed);
+        });
+      });
+
+      ['eq-orbit-auto-btn', 'cinema-orbit-auto-btn'].forEach(id => {
+        const autoBtn = document.getElementById(id);
+        if (autoBtn) {
+          autoBtn.addEventListener('click', () => {
+            window.audioEngine.resumeAutoOrbit();
+          });
+        }
+      });
+
+      if (!window.audioEngine.isMobile) {
+        const bindOrbitRadarDrag = (canvasEl) => {
+          if (!canvasEl) return;
+          let dragging = false;
+          const updatePosFromEvent = (e) => {
+            const rect = canvasEl.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const radius = (rect.width * 0.41) * 0.88;
+            const nx = (e.clientX - (rect.left + rect.width * 0.5)) / radius;
+            const nz = (e.clientY - (rect.top + rect.height * 0.5)) / radius;
+            window.audioEngine.setOrbitManualPosition(nx, nz);
+          };
+          canvasEl.addEventListener('pointerdown', (e) => {
+            dragging = true;
+            try { canvasEl.setPointerCapture(e.pointerId); } catch (_) {}
+            updatePosFromEvent(e);
+          });
+          canvasEl.addEventListener('pointermove', (e) => {
+            if (!dragging) return;
+            updatePosFromEvent(e);
+          });
+          const endDrag = (e) => {
+            if (!dragging) return;
+            dragging = false;
+            try { canvasEl.releasePointerCapture(e.pointerId); } catch (_) {}
+          };
+          canvasEl.addEventListener('pointerup', endDrag);
+          canvasEl.addEventListener('pointercancel', endDrag);
+        };
+
+        bindOrbitRadarDrag(document.getElementById('eq-orbit-radar'));
+        bindOrbitRadarDrag(document.getElementById('cinema-orbit-radar'));
+
+        if (typeof MutationObserver !== 'undefined') {
+          const drawerObserver = new MutationObserver(() => {
+            window.audioEngine.syncOrbitRadarLoop();
+          });
+          [eqDrawer, cinemaEqDrawer].forEach(d => {
+            if (d) drawerObserver.observe(d, { attributes: true, attributeFilter: ['class'] });
+          });
+        }
+      }
+
+      window.audioEngine.syncOrbitUi();
     }
 
     // Suno AI Form submission

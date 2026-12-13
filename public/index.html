@@ -12,9 +12,9 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
-  <link rel="stylesheet" href="/css/style.css?v=4.81.11">
+  <link rel="stylesheet" href="/css/style.css?v=4.81.12">
   <link rel="stylesheet" href="/css/better-lyrics.css?v=1.16.14">
-  <link rel="stylesheet" href="/css/mobile-redesign.css?v=1.0.4">
+  <link rel="stylesheet" href="/css/mobile-redesign.css?v=1.0.5">
   <style>
     /* 100% Standalone Cross-Engine Clear Button Elimination (NEVER comma-separated to prevent syntax dropping) */
     input::-webkit-search-cancel-button {
@@ -719,6 +719,7 @@
         <button id="btn-toggle-eq" class="player-dsp-btn" title="Audio DSP Equalizer (Dolby & Nahimic)">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           <span class="dsp-active-dot"></span>
+          <span class="orbit-mode-pill" id="eq-orbit-pill" aria-hidden="true"></span>
         </button>
 
         <!-- Volume Wrapper -->
@@ -818,6 +819,40 @@
             <span id="spatial-width-val" style="color: #06b6d4;">135% (3D Surround)</span>
           </div>
           <input type="range" id="spatial-width-slider" class="slider" min="0" max="200" value="135" step="5">
+        </div>
+      </div>
+
+      <!-- Spatial Orbit Audio (8D / 10D / 16D + Desktop Interactive Radar) -->
+      <div class="spatial-orbit-card">
+        <div class="spatial-orbit-header">
+          <div class="spatial-orbit-title-wrap">
+            <span class="spatial-orbit-title">Spatial Orbit Audio</span>
+            <span id="eq-orbit-status" class="orbit-status-badge">OFF</span>
+          </div>
+          <span class="orbit-headphone-hint">🎧 Headphone</span>
+        </div>
+        <div class="spatial-orbit-body">
+          <div class="spatial-orbit-controls">
+            <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
+              <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">Off</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">8D</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">10D</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">16D</button>
+            </div>
+            <div class="orbit-speed-row">
+              <span class="orbit-speed-label">Speed</span>
+              <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
+                <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
+                <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
+                <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+              </div>
+            </div>
+            <button type="button" id="eq-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
+          </div>
+          <div class="spatial-orbit-radar-wrap">
+            <canvas id="eq-orbit-radar" class="orbit-radar-canvas" width="112" height="112" title="Geser titik untuk arahkan suara secara manual"></canvas>
+            <span class="orbit-radar-caption">Drag untuk arah manual</span>
+          </div>
         </div>
       </div>
 
@@ -1834,6 +1869,7 @@
           <button id="cinema-btn-eq" class="cinema-ctrl-btn" title="Audio DSP Equalizer (Dolby Atmos, Nahimic, Bass)">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2v20M17 5v14M7 9v6M2 12v0M22 12v0"/></svg>
             <span class="cinema-ctrl-dot"></span>
+            <span class="orbit-mode-pill" id="cinema-orbit-pill" aria-hidden="true"></span>
           </button>
         </div>
       </div>
@@ -1900,6 +1936,40 @@
         </div>
       </div>
 
+      <!-- Spatial Orbit Audio (8D / 10D / 16D + Desktop Interactive Radar) -->
+      <div class="spatial-orbit-card cinema-spatial-orbit-card">
+        <div class="spatial-orbit-header">
+          <div class="spatial-orbit-title-wrap">
+            <span class="spatial-orbit-title">Spatial Orbit Audio</span>
+            <span id="cinema-orbit-status" class="orbit-status-badge">OFF</span>
+          </div>
+          <span class="orbit-headphone-hint">🎧 Headphone</span>
+        </div>
+        <div class="spatial-orbit-body">
+          <div class="spatial-orbit-controls">
+            <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
+              <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">Off</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">8D</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">10D</button>
+              <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">16D</button>
+            </div>
+            <div class="orbit-speed-row">
+              <span class="orbit-speed-label">Speed</span>
+              <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
+                <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
+                <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
+                <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+              </div>
+            </div>
+            <button type="button" id="cinema-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
+          </div>
+          <div class="spatial-orbit-radar-wrap">
+            <canvas id="cinema-orbit-radar" class="orbit-radar-canvas" width="112" height="112" title="Geser titik untuk arahkan suara secara manual"></canvas>
+            <span class="orbit-radar-caption">Drag untuk arah manual</span>
+          </div>
+        </div>
+      </div>
+
       <!-- 10-Band Graphic Equalizer Sliders -->
       <div class="cinema-eq-bars-container">
         <div class="cinema-eq-column">
@@ -1948,12 +2018,12 @@
 
   <!-- Application Logic Scripts -->
   <script src="/js/audio-cache.js?v=4.72.0"></script>
-  <script src="/js/audio-engine.js?v=4.74.4"></script>
+  <script src="/js/audio-engine.js?v=4.75.0"></script>
   <script src="/js/yt-player.js?v=4.73.3"></script>
   <script src="/js/taste-engine.js?v=4.73.0"></script>
   <script src="/js/suno-studio.js?v=4.70.3"></script>
   <script src="/js/motion-lyrics.js?v=1.0.6"></script>
   <script src="/js/ambient-mode.js?v=1.0.4"></script>
-  <script src="/js/app.js?v=4.82.17"></script>
+  <script src="/js/app.js?v=4.82.18"></script>
 </body>
 </html>
