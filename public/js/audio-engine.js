@@ -156,25 +156,23 @@ class AudioEngine {
     this.orbitNodesReady = false;
     this.orbitDryGain = null;
     this.orbitWetGain = null;
-    this.orbitLowPass = null;
-    this.orbitHighPass = null;
-    this.orbitSubGain = null;
-    this.orbitPanner = null;
+    this.orbitDepthShelf = null;
+    this.orbitDepthGain = null;
+    this.orbitStereoPanner = null;
     this.orbitPannerGain = null;
+    this.orbitReverbHighPass = null;
     this.orbitReverbConvolver = null;
     this.orbitReverbFilter = null;
     this.orbitReverbGain = null;
     this.orbitSumNode = null;
     this.orbitOscX = null;
-    this.orbitOscY = null;
     this.orbitOscZ = null;
     this.orbitGainX = null;
-    this.orbitGainY = null;
     this.orbitGainZ = null;
+    this.orbitGainDepth = null;
     this.orbitSinWave = null;
     this.orbitCosWave = null;
     this.orbitLfoGen = 0;
-    this.orbitFallbackTimer = null;
     this.orbitPhaseOffset = 0;
     this.orbitPhaseAnchorTime = 0;
     this.orbitCurrentFreq = 0.115;
@@ -195,8 +193,12 @@ class AudioEngine {
         zFreqMult: 1,
         zWave: 'cos',
         yFreqMult: 1,
-        reverb: this.isMobile ? 0.13 : 0.16,
-        panGain: 1.12,
+        panDepth: 0.78,
+        zShelfBase: -0.35,
+        zDepthDb: 1.0,
+        depthGainMod: 0.03,
+        reverb: this.isMobile ? 0.035 : 0.045,
+        panGain: 1.02,
         color: '#06b6d4',
         label: '8D'
       },
@@ -208,8 +210,12 @@ class AudioEngine {
         zFreqMult: 1,
         zWave: 'cos',
         yFreqMult: 2,
-        reverb: this.isMobile ? 0.18 : 0.23,
-        panGain: 1.16,
+        panDepth: 0.85,
+        zShelfBase: -0.55,
+        zDepthDb: 1.5,
+        depthGainMod: 0.07,
+        reverb: this.isMobile ? 0.055 : 0.075,
+        panGain: 1.03,
         color: '#a855f7',
         label: '10D'
       },
@@ -221,8 +227,12 @@ class AudioEngine {
         zFreqMult: 2,
         zWave: 'sin',
         yFreqMult: 1.5,
-        reverb: this.isMobile ? 0.23 : 0.29,
-        panGain: 1.20,
+        panDepth: 0.90,
+        zShelfBase: -0.70,
+        zDepthDb: 1.9,
+        depthGainMod: 0.10,
+        reverb: this.isMobile ? 0.075 : 0.10,
+        panGain: 1.04,
         color: '#ec4899',
         label: '16D'
       }
@@ -491,7 +501,7 @@ class AudioEngine {
           postMerger = this.stereoPanner;
         }
 
-        // 4a. SPATIAL ORBIT STAGE (8D / 10D / 16D Parallel Bypass with Sub-Bass Mono Lock)
+        // 4a. SPATIAL ORBIT STAGE (Hi-Fi Transparent Equal-Power 8D / 10D / 16D Parallel Bypass)
         this.orbitDryGain = this.audioCtx.createGain();
         this.orbitDryGain.gain.value = 1.0;
         this.orbitWetGain = this.audioCtx.createGain();
@@ -499,42 +509,34 @@ class AudioEngine {
         this.orbitSumNode = this.audioCtx.createGain();
         this.orbitSumNode.gain.value = 1.0;
 
-        this.orbitLowPass = this.audioCtx.createBiquadFilter();
-        this.orbitLowPass.type = 'lowpass';
-        this.orbitLowPass.frequency.value = 120;
-        this.orbitLowPass.Q.value = 0.707;
+        this.orbitDepthShelf = this.audioCtx.createBiquadFilter();
+        this.orbitDepthShelf.type = 'highshelf';
+        this.orbitDepthShelf.frequency.value = 7500;
+        this.orbitDepthShelf.gain.value = 0.0;
 
-        this.orbitSubGain = this.audioCtx.createGain();
-        this.orbitSubGain.gain.value = 1.0;
+        this.orbitDepthGain = this.audioCtx.createGain();
+        this.orbitDepthGain.gain.value = 1.0;
 
-        this.orbitHighPass = this.audioCtx.createBiquadFilter();
-        this.orbitHighPass.type = 'highpass';
-        this.orbitHighPass.frequency.value = 120;
-        this.orbitHighPass.Q.value = 0.707;
-
-        this.orbitPanner = this.audioCtx.createPanner();
-        this.orbitPanner.panningModel = 'HRTF';
-        this.orbitPanner.distanceModel = 'inverse';
-        this.orbitPanner.refDistance = 1.0;
-        this.orbitPanner.maxDistance = 12.0;
-        this.orbitPanner.rolloffFactor = 0.65;
-        this.orbitPanner.coneInnerAngle = 360;
-        this.orbitPanner.coneOuterAngle = 360;
-        if ('positionX' in this.orbitPanner) {
-          this.orbitPanner.positionX.value = 0;
-          this.orbitPanner.positionY.value = 0;
-          this.orbitPanner.positionZ.value = -1.65;
-        } else if (typeof this.orbitPanner.setPosition === 'function') {
-          this.orbitPanner.setPosition(0, 0, -1.65);
+        if (this.audioCtx.createStereoPanner) {
+          this.orbitStereoPanner = this.audioCtx.createStereoPanner();
+          this.orbitStereoPanner.pan.value = 0.0;
+        } else {
+          this.orbitStereoPanner = this.audioCtx.createGain();
+          this.orbitStereoPanner.gain.value = 1.0;
         }
 
         this.orbitPannerGain = this.audioCtx.createGain();
-        this.orbitPannerGain.gain.value = 1.12;
+        this.orbitPannerGain.gain.value = 1.02;
+
+        this.orbitReverbHighPass = this.audioCtx.createBiquadFilter();
+        this.orbitReverbHighPass.type = 'highpass';
+        this.orbitReverbHighPass.frequency.value = 260;
+        this.orbitReverbHighPass.Q.value = 0.707;
 
         this.orbitReverbConvolver = this.audioCtx.createConvolver();
         this.orbitReverbFilter = this.audioCtx.createBiquadFilter();
         this.orbitReverbFilter.type = 'lowpass';
-        this.orbitReverbFilter.frequency.value = 5200;
+        this.orbitReverbFilter.frequency.value = 6800;
         this.orbitReverbFilter.Q.value = 0.707;
 
         this.orbitReverbGain = this.audioCtx.createGain();
@@ -544,22 +546,22 @@ class AudioEngine {
         postMerger.connect(this.orbitDryGain);
         this.orbitDryGain.connect(this.orbitSumNode);
 
+        // Hi-Fi full-bandwidth stereo orbit path (zero HRTF muffling or crossover dip)
         postMerger.connect(this.orbitWetGain);
-        this.orbitWetGain.connect(this.orbitLowPass);
-        this.orbitLowPass.connect(this.orbitSubGain);
-        this.orbitSubGain.connect(this.orbitSumNode);
-
-        this.orbitWetGain.connect(this.orbitHighPass);
-        this.orbitHighPass.connect(this.orbitPanner);
-        this.orbitPanner.connect(this.orbitPannerGain);
+        this.orbitWetGain.connect(this.orbitDepthShelf);
+        this.orbitDepthShelf.connect(this.orbitDepthGain);
+        this.orbitDepthGain.connect(this.orbitStereoPanner);
+        this.orbitStereoPanner.connect(this.orbitPannerGain);
         this.orbitPannerGain.connect(this.orbitSumNode);
 
-        this.orbitHighPass.connect(this.orbitReverbConvolver);
+        // Subtle airy room send (>260Hz only so bass stays tight & punchy)
+        this.orbitWetGain.connect(this.orbitReverbHighPass);
+        this.orbitReverbHighPass.connect(this.orbitReverbConvolver);
         this.orbitReverbConvolver.connect(this.orbitReverbFilter);
         this.orbitReverbFilter.connect(this.orbitReverbGain);
         this.orbitReverbGain.connect(this.orbitSumNode);
 
-        // Quadrature LFO Waves & Position Modulation Gains
+        // Quadrature LFO Waves & Modulation Gains
         this.orbitSinWave = this.audioCtx.createPeriodicWave(
           new Float32Array([0, 0]),
           new Float32Array([0, 1]),
@@ -573,16 +575,16 @@ class AudioEngine {
 
         this.orbitGainX = this.audioCtx.createGain();
         this.orbitGainX.gain.value = 0;
-        this.orbitGainY = this.audioCtx.createGain();
-        this.orbitGainY.gain.value = 0;
         this.orbitGainZ = this.audioCtx.createGain();
         this.orbitGainZ.gain.value = 0;
+        this.orbitGainDepth = this.audioCtx.createGain();
+        this.orbitGainDepth.gain.value = 0;
 
-        if ('positionX' in this.orbitPanner) {
-          this.orbitGainX.connect(this.orbitPanner.positionX);
-          this.orbitGainY.connect(this.orbitPanner.positionY);
-          this.orbitGainZ.connect(this.orbitPanner.positionZ);
+        if (this.orbitStereoPanner && 'pan' in this.orbitStereoPanner) {
+          this.orbitGainX.connect(this.orbitStereoPanner.pan);
         }
+        this.orbitGainZ.connect(this.orbitDepthShelf.gain);
+        this.orbitGainDepth.connect(this.orbitDepthGain.gain);
 
         this.orbitNodesReady = true;
 
@@ -1733,11 +1735,11 @@ class AudioEngine {
   createOrbitImpulseResponse() {
     if (!this.audioCtx) return null;
     const sampleRate = this.audioCtx.sampleRate || 44100;
-    const duration = this.isMobile ? 0.85 : 1.35;
-    const decay = this.isMobile ? 3.2 : 2.7;
+    const duration = this.isMobile ? 0.55 : 0.78;
+    const decay = this.isMobile ? 3.8 : 3.4;
     const length = Math.max(1, Math.floor(sampleRate * duration));
-    const preDelaySamples = Math.floor(sampleRate * 0.012);
-    const fadeInSamples = Math.floor(sampleRate * 0.015);
+    const preDelaySamples = Math.floor(sampleRate * 0.010);
+    const fadeInSamples = Math.floor(sampleRate * 0.012);
     const buffer = this.audioCtx.createBuffer(2, length, sampleRate);
 
     for (let ch = 0; ch < 2; ch++) {
@@ -1753,8 +1755,8 @@ class AudioEngine {
         const attack = rel < fadeInSamples ? (rel / Math.max(1, fadeInSamples)) : 1.0;
         const env = Math.pow(1 - t, decay) * attack;
         const white = Math.random() * 2 - 1;
-        lp = lp * 0.65 + white * 0.35;
-        data[i] = lp * env * 0.65;
+        lp = lp * 0.55 + white * 0.45;
+        data[i] = lp * env * 0.55;
       }
     }
     return buffer;
@@ -1771,43 +1773,23 @@ class AudioEngine {
     if (!this.audioCtx || !this.orbitNodesReady) return;
     const now = this.audioCtx.currentTime || 0;
 
-    if (!('positionX' in this.orbitPanner)) {
-      this.orbitPhaseOffset = (this.orbitPhaseOffset + (now - this.orbitPhaseAnchorTime) * 2 * Math.PI * this.orbitCurrentFreq) % (Math.PI * 2);
-      this.orbitPhaseAnchorTime = now;
-      this.orbitCurrentFreq = freq;
-      if (!this.orbitFallbackTimer) {
-        this.orbitFallbackTimer = setInterval(() => {
-          if (!this.orbitNodesReady || this.orbitMode === 'off' || this.orbitManualActive) return;
-          const activeCfg = this.orbitConfigs[this.orbitMode];
-          if (!activeCfg || typeof this.orbitPanner.setPosition !== 'function') return;
-          const { nx, ny, nz } = this.getOrbitInstantCoords();
-          this.orbitPanner.setPosition(nx * activeCfg.rx, ny * activeCfg.ry, activeCfg.zBase + nz * activeCfg.rz);
-        }, 33);
-      }
-      return;
-    }
-
-    const isRunning = Boolean(this.orbitOscX && this.orbitOscY && this.orbitOscZ);
+    const isRunning = Boolean(this.orbitOscX && this.orbitOscZ);
     if (!isRunning) {
       this.orbitLfoGen++;
       this.orbitOscX = this.audioCtx.createOscillator();
-      this.orbitOscY = this.audioCtx.createOscillator();
       this.orbitOscZ = this.audioCtx.createOscillator();
 
       this.orbitOscX.setPeriodicWave(this.orbitSinWave);
-      this.orbitOscY.setPeriodicWave(this.orbitSinWave);
       this.orbitOscZ.setPeriodicWave(cfg.zWave === 'sin' ? this.orbitSinWave : this.orbitCosWave);
 
       this.orbitOscX.frequency.setValueAtTime(freq, now);
-      this.orbitOscY.frequency.setValueAtTime(freq * cfg.yFreqMult, now);
       this.orbitOscZ.frequency.setValueAtTime(freq * cfg.zFreqMult, now);
 
       this.orbitOscX.connect(this.orbitGainX);
-      this.orbitOscY.connect(this.orbitGainY);
       this.orbitOscZ.connect(this.orbitGainZ);
+      this.orbitOscZ.connect(this.orbitGainDepth);
 
       this.orbitOscX.start(now);
-      this.orbitOscY.start(now);
       this.orbitOscZ.start(now);
 
       this.orbitPhaseOffset = 0;
@@ -1820,41 +1802,51 @@ class AudioEngine {
 
       this.orbitOscZ.setPeriodicWave(cfg.zWave === 'sin' ? this.orbitSinWave : this.orbitCosWave);
       this.orbitOscX.frequency.setTargetAtTime(freq, now, 0.06);
-      this.orbitOscY.frequency.setTargetAtTime(freq * cfg.yFreqMult, now, 0.06);
       this.orbitOscZ.frequency.setTargetAtTime(freq * cfg.zFreqMult, now, 0.06);
     }
 
     this.orbitGainX.gain.cancelScheduledValues(now);
-    this.orbitGainY.gain.cancelScheduledValues(now);
     this.orbitGainZ.gain.cancelScheduledValues(now);
-    this.orbitGainX.gain.setTargetAtTime(cfg.rx, now, 0.06);
-    this.orbitGainY.gain.setTargetAtTime(cfg.ry, now, 0.06);
-    this.orbitGainZ.gain.setTargetAtTime(cfg.rz, now, 0.06);
+    this.orbitGainDepth.gain.cancelScheduledValues(now);
+    this.orbitGainX.gain.setTargetAtTime(cfg.panDepth, now, 0.06);
+    this.orbitGainZ.gain.setTargetAtTime(-cfg.zDepthDb, now, 0.06);
+    this.orbitGainDepth.gain.setTargetAtTime(-cfg.depthGainMod, now, 0.06);
 
-    this.orbitPanner.positionX.cancelScheduledValues(now);
-    this.orbitPanner.positionY.cancelScheduledValues(now);
-    this.orbitPanner.positionZ.cancelScheduledValues(now);
-    this.orbitPanner.positionX.setTargetAtTime(0, now, 0.06);
-    this.orbitPanner.positionY.setTargetAtTime(0, now, 0.06);
-    this.orbitPanner.positionZ.setTargetAtTime(cfg.zBase, now, 0.06);
+    if (this.orbitStereoPanner && 'pan' in this.orbitStereoPanner) {
+      this.orbitStereoPanner.pan.cancelScheduledValues(now);
+      this.orbitStereoPanner.pan.setTargetAtTime(0, now, 0.06);
+    }
+    this.orbitDepthShelf.gain.cancelScheduledValues(now);
+    this.orbitDepthShelf.gain.setTargetAtTime(cfg.zShelfBase, now, 0.06);
+    this.orbitDepthGain.gain.cancelScheduledValues(now);
+    this.orbitDepthGain.gain.setTargetAtTime(1.0, now, 0.06);
   }
 
   stopOrbitLfosDelayed() {
-    if (this.orbitFallbackTimer) {
-      clearInterval(this.orbitFallbackTimer);
-      this.orbitFallbackTimer = null;
-    }
     const now = this.audioCtx ? (this.audioCtx.currentTime || 0) : 0;
-    if (this.orbitGainX && this.orbitGainY && this.orbitGainZ) {
+    if (this.orbitGainX && this.orbitGainZ && this.orbitGainDepth) {
       this.orbitGainX.gain.cancelScheduledValues(now);
-      this.orbitGainY.gain.cancelScheduledValues(now);
       this.orbitGainZ.gain.cancelScheduledValues(now);
+      this.orbitGainDepth.gain.cancelScheduledValues(now);
       this.orbitGainX.gain.setTargetAtTime(0, now, 0.04);
-      this.orbitGainY.gain.setTargetAtTime(0, now, 0.04);
       this.orbitGainZ.gain.setTargetAtTime(0, now, 0.04);
+      this.orbitGainDepth.gain.setTargetAtTime(0, now, 0.04);
     }
+    if (this.orbitStereoPanner && 'pan' in this.orbitStereoPanner) {
+      this.orbitStereoPanner.pan.cancelScheduledValues(now);
+      this.orbitStereoPanner.pan.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.orbitDepthShelf) {
+      this.orbitDepthShelf.gain.cancelScheduledValues(now);
+      this.orbitDepthShelf.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.orbitDepthGain) {
+      this.orbitDepthGain.gain.cancelScheduledValues(now);
+      this.orbitDepthGain.gain.setTargetAtTime(1.0, now, 0.04);
+    }
+
     const gen = ++this.orbitLfoGen;
-    const oscs = [this.orbitOscX, this.orbitOscY, this.orbitOscZ];
+    const oscs = [this.orbitOscX, this.orbitOscZ];
     if (oscs.some(Boolean)) {
       setTimeout(() => {
         if (this.orbitLfoGen !== gen) return;
@@ -1864,8 +1856,7 @@ class AudioEngine {
           try { osc.disconnect(); } catch (_) {}
         });
         if (this.orbitOscX === oscs[0]) this.orbitOscX = null;
-        if (this.orbitOscY === oscs[1]) this.orbitOscY = null;
-        if (this.orbitOscZ === oscs[2]) this.orbitOscZ = null;
+        if (this.orbitOscZ === oscs[1]) this.orbitOscZ = null;
       }, 180);
     }
   }
@@ -1901,18 +1892,18 @@ class AudioEngine {
 
     if (this.orbitManualActive) {
       this.stopOrbitLfosDelayed();
-      const px = this.orbitManualPos.x * 2.0;
-      const pz = this.orbitManualPos.z * 2.0;
-      if ('positionX' in this.orbitPanner) {
-        this.orbitPanner.positionX.cancelScheduledValues(now);
-        this.orbitPanner.positionY.cancelScheduledValues(now);
-        this.orbitPanner.positionZ.cancelScheduledValues(now);
-        this.orbitPanner.positionX.setTargetAtTime(px, now, 0.035);
-        this.orbitPanner.positionY.setTargetAtTime(0, now, 0.035);
-        this.orbitPanner.positionZ.setTargetAtTime(pz, now, 0.035);
-      } else if (typeof this.orbitPanner.setPosition === 'function') {
-        this.orbitPanner.setPosition(px, 0, pz);
+      const pan = Math.max(-0.92, Math.min(0.92, this.orbitManualPos.x * 0.88));
+      const shelfGain = cfg.zShelfBase - this.orbitManualPos.z * cfg.zDepthDb;
+      const depthGain = 1.0 - this.orbitManualPos.z * cfg.depthGainMod;
+
+      if (this.orbitStereoPanner && 'pan' in this.orbitStereoPanner) {
+        this.orbitStereoPanner.pan.cancelScheduledValues(now);
+        this.orbitStereoPanner.pan.setTargetAtTime(pan, now, 0.035);
       }
+      this.orbitDepthShelf.gain.cancelScheduledValues(now);
+      this.orbitDepthShelf.gain.setTargetAtTime(shelfGain, now, 0.035);
+      this.orbitDepthGain.gain.cancelScheduledValues(now);
+      this.orbitDepthGain.gain.setTargetAtTime(depthGain, now, 0.035);
       return;
     }
 
