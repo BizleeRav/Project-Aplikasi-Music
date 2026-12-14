@@ -2216,11 +2216,99 @@ class App {
     // Initialize rich micro-animations & parallax
     this.initInteractiveInteractions();
 
-    // YouTube Music Mood Filter Chips
+    // YouTube Music Mood Filter Chips + Smooth Horizontal Scroll (Drag, Wheel & Arrows)
+    const chipsContainer = document.getElementById('ytm-mood-chips');
+    const chipsPrevBtn = document.getElementById('btn-chips-prev');
+    const chipsNextBtn = document.getElementById('btn-chips-next');
+    let suppressChipClick = false;
+
+    const updateChipsNav = () => {
+      if (!chipsContainer) return;
+      const maxScroll = Math.max(0, chipsContainer.scrollWidth - chipsContainer.clientWidth);
+      if (chipsPrevBtn) {
+        chipsPrevBtn.classList.toggle('is-hidden', chipsContainer.scrollLeft <= 6);
+      }
+      if (chipsNextBtn) {
+        chipsNextBtn.classList.toggle('is-hidden', maxScroll <= 6 || chipsContainer.scrollLeft >= maxScroll - 6);
+      }
+    };
+
+    if (chipsContainer) {
+      let isPointerDown = false;
+      let startX = 0;
+      let startScrollLeft = 0;
+      let hasDragged = false;
+
+      chipsContainer.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        isPointerDown = true;
+        hasDragged = false;
+        startX = e.clientX;
+        startScrollLeft = chipsContainer.scrollLeft;
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!isPointerDown) return;
+        const dx = e.clientX - startX;
+        if (!hasDragged && Math.abs(dx) > 5) {
+          hasDragged = true;
+          chipsContainer.classList.add('is-dragging');
+        }
+        if (hasDragged) {
+          chipsContainer.scrollLeft = startScrollLeft - dx;
+        }
+      });
+
+      const endChipDrag = () => {
+        if (!isPointerDown) return;
+        isPointerDown = false;
+        chipsContainer.classList.remove('is-dragging');
+        if (hasDragged) {
+          suppressChipClick = true;
+          setTimeout(() => { suppressChipClick = false; }, 60);
+        }
+      };
+      window.addEventListener('mouseup', endChipDrag);
+      window.addEventListener('blur', endChipDrag);
+
+      chipsContainer.addEventListener('wheel', (e) => {
+        if (chipsContainer.scrollWidth <= chipsContainer.clientWidth) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          chipsContainer.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+
+      chipsContainer.addEventListener('scroll', updateChipsNav, { passive: true });
+      window.addEventListener('resize', updateChipsNav, { passive: true });
+
+      if (chipsPrevBtn) {
+        chipsPrevBtn.addEventListener('click', () => {
+          chipsContainer.scrollBy({ left: -260, behavior: 'smooth' });
+        });
+      }
+      if (chipsNextBtn) {
+        chipsNextBtn.addEventListener('click', () => {
+          chipsContainer.scrollBy({ left: 260, behavior: 'smooth' });
+        });
+      }
+
+      requestAnimationFrame(updateChipsNav);
+      setTimeout(updateChipsNav, 150);
+    }
+
     document.querySelectorAll('.ytm-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
+      chip.addEventListener('click', (e) => {
+        if (suppressChipClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         document.querySelectorAll('.ytm-chip').forEach(c => c.classList.remove('active'));
         chip.classList.add('active');
+        try {
+          chip.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+        } catch (_) {}
         const mood = chip.getAttribute('data-mood') || 'all';
         this.loadYTMHome(mood);
       });
@@ -2290,7 +2378,7 @@ class App {
         window.audioEngine.setSpatialWidth(widthMult);
         const label = document.getElementById('spatial-width-val');
         if (label) {
-          label.textContent = val === 100 ? '100% (Stereo)' : (val > 100 ? `${val}% (3D Surround)` : `${val}% (Fokus Mono)`);
+          label.textContent = val === 100 ? '100%' : (val > 100 ? `${val}% 3D` : `${val}% Mono`);
         }
       });
     }
@@ -2483,6 +2571,32 @@ class App {
 
       window.audioEngine.syncOrbitUi();
     }
+
+    // Segmented Tab Switching inside EQ Drawers (Equalizer vs Spatial 8D/10D/16D)
+    document.querySelectorAll('.eq-seg-tab').forEach(tabBtn => {
+      tabBtn.addEventListener('click', () => {
+        const drawerKey = tabBtn.getAttribute('data-eq-drawer');
+        const targetTab = tabBtn.getAttribute('data-eq-tab');
+        if (!drawerKey || !targetTab) return;
+
+        document.querySelectorAll(`.eq-seg-tab[data-eq-drawer="${drawerKey}"]`).forEach(btn => {
+          const isMatch = btn === tabBtn;
+          btn.classList.toggle('active', isMatch);
+          btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+        });
+
+        document.querySelectorAll(`.eq-tab-pane[data-eq-drawer="${drawerKey}"]`).forEach(pane => {
+          pane.classList.toggle('active', pane.getAttribute('data-eq-pane') === targetTab);
+        });
+
+        if (window.audioEngine) {
+          if (targetTab === 'eq') {
+            window.audioEngine.drawEqCurve();
+          }
+          window.audioEngine.syncOrbitRadarLoop();
+        }
+      });
+    });
 
     // Suno AI Form submission
     const sunoForm = document.getElementById('suno-form');
@@ -9527,10 +9641,10 @@ class App {
     const isEn = (this.userProfile?.lang === 'en');
 
     if (this.isDspTesting) {
-      textEl.textContent = isEn ? 'DSP Test Mode Active (100% Live Filter)' : 'Mode Tes DSP Aktif (100% Termodifikasi)';
+      textEl.textContent = isEn ? 'DSP Test Mode Active • Live' : 'Mode Tes DSP Aktif • Live';
       if (dotEl) dotEl.className = 'status-indicator-dot dot-active';
     } else if (this.currentAudioMode === 'native') {
-      textEl.textContent = isEn ? 'DSP Web Audio Engine Active (100% Live Filter)' : 'DSP Web Audio Engine Aktif (100% Termodifikasi)';
+      textEl.textContent = isEn ? 'DSP Web Audio Active • Live' : 'DSP Web Audio Aktif • Live';
       if (dotEl) dotEl.className = 'status-indicator-dot dot-active';
     } else if (window.AuraSoundAndroid && typeof window.AuraSoundAndroid.isNativeDspActive === 'function' && window.AuraSoundAndroid.isNativeDspActive()) {
       textEl.textContent = isEn ? 'YouTube Music • Android Hardware DSP Active' : 'YouTube Music • Android Hardware DSP Aktif';

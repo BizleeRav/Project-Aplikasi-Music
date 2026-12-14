@@ -191,8 +191,16 @@
   /* ------------------------------------------------------------------------
      3. HOME PAGE (Compact Greeting, Clean Sonic Pods, Proportional Grids)
      ------------------------------------------------------------------------ */
-  .ytm-chips-container {
+  .ytm-chips-wrapper {
     margin: 0 -14px 12px !important;
+  }
+
+  .ytm-chips-nav-btn {
+    display: none !important;
+  }
+
+  .ytm-chips-container {
+    margin: 0 !important;
     padding: 2px 14px 8px !important;
     gap: 7px !important;
   }
@@ -1766,6 +1774,24 @@
     right: 0 !important;
     bottom: 0 !important;
     padding: 12px 14px max(20px, var(--mobile-safe-bottom)) !important;
+    gap: 9px !important;
+  }
+
+  #eq-curve-canvas,
+  #cinema-eq-curve-canvas {
+    height: 52px !important;
+  }
+
+  .eq-presets,
+  .cinema-eq-presets {
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 6px !important;
+  }
+
+  .preset-btn,
+  .cinema-preset-btn {
+    padding: 7px 6px !important;
+    font-size: 0.72rem !important;
   }
 
   .spatial-orbit-radar-wrap,
@@ -1774,17 +1800,16 @@
   }
 
   .spatial-orbit-card {
-    padding: 9px 10px !important;
-    gap: 8px !important;
+    padding: 12px !important;
+    gap: 10px !important;
   }
 
   .orbit-mode-btn {
-    padding: 7px 6px !important;
-    font-size: 0.74rem !important;
+    padding: 9px 6px !important;
   }
 
   .orbit-speed-btn {
-    padding: 5px 4px !important;
+    padding: 6px 4px !important;
   }
 
   .modal-overlay {

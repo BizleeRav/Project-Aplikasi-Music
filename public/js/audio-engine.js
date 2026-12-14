@@ -761,7 +761,7 @@ class AudioEngine {
       const el = document.getElementById(id);
       if (el && el.value != pct) el.value = pct;
     });
-    const labelText = pct === 100 ? '100% (Stereo)' : (pct > 100 ? `${pct}% (3D Surround)` : `${pct}% (Fokus Mono)`);
+    const labelText = pct === 100 ? '100%' : (pct > 100 ? `${pct}% 3D` : `${pct}% Mono`);
     ['spatial-width-val', 'cinema-spatial-width-val'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.textContent = labelText;
@@ -2038,6 +2038,18 @@ class AudioEngine {
       }
     });
 
+    ['eq-tab-orbit-badge', 'cinema-tab-orbit-badge'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (mode === 'off') {
+        el.textContent = '';
+        el.className = 'eq-tab-orbit-badge';
+      } else {
+        el.textContent = mode.toUpperCase();
+        el.className = `eq-tab-orbit-badge active mode-${mode}`;
+      }
+    });
+
     const eqBtn = document.getElementById('btn-toggle-eq');
     if (eqBtn) eqBtn.classList.toggle('orbit-active', mode !== 'off');
     const cinemaEqBtn = document.getElementById('cinema-btn-eq');
@@ -2060,16 +2072,22 @@ class AudioEngine {
     }
   }
 
+  isOrbitPaneVisible(drawerEl) {
+    if (!drawerEl || !drawerEl.classList.contains('active')) return false;
+    const orbitPane = drawerEl.querySelector('[data-eq-pane="orbit"]');
+    return orbitPane ? orbitPane.classList.contains('active') : true;
+  }
+
   drawOrbitRadar() {
     if (this.isMobile || typeof document === 'undefined') return;
     const eqDrawer = document.getElementById('eq-drawer');
     const cinemaDrawer = document.getElementById('cinema-eq-drawer');
     const targets = [];
-    if (eqDrawer && eqDrawer.classList.contains('active')) {
+    if (this.isOrbitPaneVisible(eqDrawer)) {
       const c = document.getElementById('eq-orbit-radar');
       if (c) targets.push(c);
     }
-    if (cinemaDrawer && cinemaDrawer.classList.contains('active')) {
+    if (this.isOrbitPaneVisible(cinemaDrawer)) {
       const c = document.getElementById('cinema-orbit-radar');
       if (c) targets.push(c);
     }
@@ -2088,7 +2106,7 @@ class AudioEngine {
       this.orbitTrail.length = 0;
     }
 
-    const size = 112;
+    const size = 132;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const cx = size * 0.5;
     const cy = size * 0.5;
@@ -2227,17 +2245,17 @@ class AudioEngine {
 
     const eqDrawer = document.getElementById('eq-drawer');
     const cinemaDrawer = document.getElementById('cinema-eq-drawer');
-    const anyDrawerOpen = Boolean(
-      (eqDrawer && eqDrawer.classList.contains('active')) ||
-      (cinemaDrawer && cinemaDrawer.classList.contains('active'))
+    const anyOrbitVisible = Boolean(
+      this.isOrbitPaneVisible(eqDrawer) ||
+      this.isOrbitPaneVisible(cinemaDrawer)
     );
 
-    if (!anyDrawerOpen || this.orbitMode === 'off') {
+    if (!anyOrbitVisible || this.orbitMode === 'off') {
       if (this.orbitRadarRafId) {
         cancelAnimationFrame(this.orbitRadarRafId);
         this.orbitRadarRafId = null;
       }
-      if (anyDrawerOpen) {
+      if (anyOrbitVisible) {
         this.drawOrbitRadar();
       }
       return;
@@ -2245,11 +2263,13 @@ class AudioEngine {
 
     if (this.orbitRadarRafId) return;
     const tick = () => {
-      const eqOpen = Boolean(eqDrawer && eqDrawer.classList.contains('active'));
-      const cinOpen = Boolean(cinemaDrawer && cinemaDrawer.classList.contains('active'));
-      if (this.isMobile || this.orbitMode === 'off' || (!eqOpen && !cinOpen)) {
+      const visibleNow = Boolean(
+        this.isOrbitPaneVisible(eqDrawer) ||
+        this.isOrbitPaneVisible(cinemaDrawer)
+      );
+      if (this.isMobile || this.orbitMode === 'off' || !visibleNow) {
         this.orbitRadarRafId = null;
-        if (eqOpen || cinOpen) this.drawOrbitRadar();
+        if (visibleNow) this.drawOrbitRadar();
         return;
       }
       this.drawOrbitRadar();

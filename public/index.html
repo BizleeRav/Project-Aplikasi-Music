@@ -12,9 +12,9 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
-  <link rel="stylesheet" href="/css/style.css?v=4.81.12">
+  <link rel="stylesheet" href="/css/style.css?v=4.81.13">
   <link rel="stylesheet" href="/css/better-lyrics.css?v=1.16.14">
-  <link rel="stylesheet" href="/css/mobile-redesign.css?v=1.0.5">
+  <link rel="stylesheet" href="/css/mobile-redesign.css?v=1.0.6">
   <style>
     /* 100% Standalone Cross-Engine Clear Button Elimination (NEVER comma-separated to prevent syntax dropping) */
     input::-webkit-search-cancel-button {
@@ -343,18 +343,22 @@
         <section id="view-home" class="view-tab active">
           <!-- Top Mood & Category Chips Row (YouTube Music Style) -->
           <!-- Top Mood & Category Harmonizer Chips -->
-          <div class="ytm-chips-container" id="ytm-mood-chips">
-            <button class="ytm-chip active" data-mood="all">Semua</button>
-            <button class="ytm-chip" data-mood="energize">Energize</button>
-            <button class="ytm-chip" data-mood="relax">☕ Santai & Relax</button>
-            <button class="ytm-chip" data-mood="focus">🎯 Deep Focus</button>
-            <button class="ytm-chip" data-mood="workout">💪 Workout Pump</button>
-            <button class="ytm-chip" data-mood="kpop">🎤 K-Pop Hits</button>
-            <button class="ytm-chip" data-mood="anime">🌸 Anime & J-Pop</button>
-            <button class="ytm-chip" data-mood="party">💃 Party Night</button>
-            <button class="ytm-chip" data-mood="sleep">🌙 Sleep & Ambient</button>
-            <button class="ytm-chip" data-mood="commute">🚗 Commute Flow</button>
-            <button class="ytm-chip" data-mood="feel-good">🌈 Feel Good</button>
+          <div class="ytm-chips-wrapper" id="ytm-mood-chips-wrap">
+            <button type="button" class="ytm-chips-nav-btn ytm-chips-nav-prev is-hidden" id="btn-chips-prev" aria-label="Geser kiri">‹</button>
+            <div class="ytm-chips-container" id="ytm-mood-chips">
+              <button class="ytm-chip active" data-mood="all">Semua</button>
+              <button class="ytm-chip" data-mood="energize">Energize</button>
+              <button class="ytm-chip" data-mood="relax">☕ Santai & Relax</button>
+              <button class="ytm-chip" data-mood="focus">🎯 Deep Focus</button>
+              <button class="ytm-chip" data-mood="workout">💪 Workout Pump</button>
+              <button class="ytm-chip" data-mood="kpop">🎤 K-Pop Hits</button>
+              <button class="ytm-chip" data-mood="anime">🌸 Anime & J-Pop</button>
+              <button class="ytm-chip" data-mood="party">💃 Party Night</button>
+              <button class="ytm-chip" data-mood="sleep">🌙 Sleep & Ambient</button>
+              <button class="ytm-chip" data-mood="commute">🚗 Commute Flow</button>
+              <button class="ytm-chip" data-mood="feel-good">🌈 Feel Good</button>
+            </div>
+            <button type="button" class="ytm-chips-nav-btn ytm-chips-nav-next" id="btn-chips-next" aria-label="Geser kanan">›</button>
           </div>
 
           <!-- YouTube Music Sections Container -->
@@ -759,143 +763,169 @@
             Audio DSP Equalizer
           </div>
           <div class="eq-status-row">
-            <span class="eq-badge">Dolby & Nahimic Ready</span>
-            <span class="limiter-badge" title="Master Brickwall Limiter mencegah distorsi audio digital"><span class="limiter-dot" aria-hidden="true"></span> <span class="limiter-text">Studio Limiter: Aktif</span></span>
+            <span class="eq-badge">Dolby & Nahimic</span>
+            <span class="limiter-badge" title="Master Brickwall Limiter mencegah distorsi audio digital"><span class="limiter-dot" aria-hidden="true"></span> <span class="limiter-text">Limiter: Aktif</span></span>
           </div>
         </div>
         <button id="btn-close-eq" class="icon-btn" style="padding: 4px;">✕</button>
       </div>
 
-      <!-- Real-Time Frequency Response Curve Canvas -->
-      <div class="eq-curve-wrap">
-        <div class="eq-curve-header">
-          <span class="eq-curve-title">Respon Frekuensi Real-Time</span>
-          <span class="eq-curve-range">32-bit Floating DSP</span>
-        </div>
-        <canvas id="eq-curve-canvas" width="400" height="80"></canvas>
-        <div class="eq-curve-legend">
-          <span>32Hz</span>
-          <span>125Hz</span>
-          <span>1kHz</span>
-          <span>4kHz</span>
-          <span>16kHz</span>
-        </div>
-      </div>
-
-      <!-- Real-Time Audio Source Banner & Live DSP Tester Trigger -->
-      <div class="eq-status-banner" id="eq-source-banner">
-        <div class="eq-status-info">
-          <span class="status-indicator-dot dot-active" id="eq-status-dot"></span>
-          <span id="eq-status-text">DSP Web Audio Engine Aktif</span>
-        </div>
-        <button id="btn-test-dsp" class="eq-test-btn" title="Putar sample beat berirama untuk menguji perubahan karakter DSP secara langsung">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          <span id="btn-test-dsp-label">Tes Audio DSP</span>
+      <!-- Segmented Tabs: Equalizer vs Spatial 8D/10D/16D -->
+      <div class="eq-segmented-tabs" role="tablist" aria-label="Audio DSP Sections">
+        <button type="button" class="eq-seg-tab active" role="tab" aria-selected="true" data-eq-drawer="main" data-eq-tab="eq">Equalizer</button>
+        <button type="button" class="eq-seg-tab" role="tab" aria-selected="false" data-eq-drawer="main" data-eq-tab="orbit">
+          <span>Spatial 8D / 16D</span>
+          <span class="eq-tab-orbit-badge" id="eq-tab-orbit-badge" aria-hidden="true"></span>
         </button>
       </div>
 
-      <div class="eq-presets">
-        <button class="preset-btn active" data-preset="dolby">Dolby Atmos Enhancer</button>
-        <button class="preset-btn" data-preset="nahimic">Nahimic Bass & Clarity</button>
-        <button class="preset-btn" data-preset="bassHeavy">Bass Boost Extreme</button>
-        <button class="preset-btn" data-preset="vocal">Vocal Presence</button>
-        <button class="preset-btn" data-preset="electronic">EDM / Synth</button>
-        <button class="preset-btn" data-preset="flat">Flat / Natural</button>
-      </div>
-
-      <!-- Dual DSP Acoustic Enhancer Controls (Sub-Bass + 3D Spatial Soundstage) -->
-      <div class="eq-dual-controls">
-        <div class="bass-boost-box">
-          <div class="bass-header">
-            <span>Sub-Bass Booster</span>
-            <span id="bass-boost-val" style="color: var(--primary);">+3 dB</span>
+      <div class="eq-tab-pane active" data-eq-pane="eq" data-eq-drawer="main">
+        <!-- Real-Time Frequency Response Curve Canvas -->
+        <div class="eq-curve-wrap">
+          <div class="eq-curve-header">
+            <span class="eq-curve-title">Respon Frekuensi</span>
+            <span class="eq-curve-range">32-bit DSP</span>
           </div>
-          <input type="range" id="bass-boost-slider" class="slider" min="0" max="16" value="3" step="0.5">
+          <canvas id="eq-curve-canvas" width="400" height="64"></canvas>
+          <div class="eq-curve-legend">
+            <span>32Hz</span>
+            <span>125Hz</span>
+            <span>1kHz</span>
+            <span>4kHz</span>
+            <span>16kHz</span>
+          </div>
         </div>
 
-        <div class="bass-boost-box">
-          <div class="bass-header">
-            <span>3D Spatial Soundstage</span>
-            <span id="spatial-width-val" style="color: #06b6d4;">135% (3D Surround)</span>
+        <!-- Real-Time Audio Source Banner & Live DSP Tester Trigger -->
+        <div class="eq-status-banner" id="eq-source-banner">
+          <div class="eq-status-info">
+            <span class="status-indicator-dot dot-active" id="eq-status-dot"></span>
+            <span id="eq-status-text">DSP Web Audio Aktif • Live</span>
           </div>
-          <input type="range" id="spatial-width-slider" class="slider" min="0" max="200" value="135" step="5">
+          <button id="btn-test-dsp" class="eq-test-btn" title="Putar sample beat berirama untuk menguji perubahan karakter DSP secara langsung">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span id="btn-test-dsp-label">Tes Audio DSP</span>
+          </button>
         </div>
-      </div>
 
-      <!-- Spatial Orbit Audio (8D / 10D / 16D + Desktop Interactive Radar) -->
-      <div class="spatial-orbit-card">
-        <div class="spatial-orbit-header">
-          <div class="spatial-orbit-title-wrap">
-            <span class="spatial-orbit-title">Spatial Orbit Audio</span>
-            <span id="eq-orbit-status" class="orbit-status-badge">OFF</span>
-          </div>
-          <span class="orbit-headphone-hint">🎧 Headphone</span>
+        <div class="eq-presets">
+          <button class="preset-btn active" data-preset="dolby">Dolby Atmos</button>
+          <button class="preset-btn" data-preset="nahimic">Nahimic</button>
+          <button class="preset-btn" data-preset="bassHeavy">Bass Extreme</button>
+          <button class="preset-btn" data-preset="vocal">Vocal</button>
+          <button class="preset-btn" data-preset="electronic">EDM / Synth</button>
+          <button class="preset-btn" data-preset="flat">Flat / Natural</button>
         </div>
-        <div class="spatial-orbit-body">
-          <div class="spatial-orbit-controls">
-            <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
-              <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">Off</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">8D</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">10D</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">16D</button>
+
+        <!-- Dual DSP Acoustic Enhancer Controls (Sub-Bass + 3D Spatial Soundstage) -->
+        <div class="eq-dual-controls">
+          <div class="bass-boost-box">
+            <div class="bass-header">
+              <span>Sub-Bass</span>
+              <span id="bass-boost-val" style="color: var(--primary);">+3 dB</span>
             </div>
-            <div class="orbit-speed-row">
-              <span class="orbit-speed-label">Speed</span>
-              <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
-                <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
-                <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
-                <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+            <input type="range" id="bass-boost-slider" class="slider" min="0" max="16" value="3" step="0.5">
+          </div>
+
+          <div class="bass-boost-box">
+            <div class="bass-header">
+              <span>3D Soundstage</span>
+              <span id="spatial-width-val" style="color: #06b6d4;">135% 3D</span>
+            </div>
+            <input type="range" id="spatial-width-slider" class="slider" min="0" max="200" value="135" step="5">
+          </div>
+        </div>
+
+        <div class="eq-bars-container">
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-0" min="-12" max="12" step="0.5" value="3.5" oninput="audioEngine.setBandGain(0, this.value)">
+            <span class="eq-freq-label">32Hz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-1" min="-12" max="12" step="0.5" value="4" oninput="audioEngine.setBandGain(1, this.value)">
+            <span class="eq-freq-label">64Hz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-2" min="-12" max="12" step="0.5" value="1.5" oninput="audioEngine.setBandGain(2, this.value)">
+            <span class="eq-freq-label">125Hz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-3" min="-12" max="12" step="0.5" value="-1.5" oninput="audioEngine.setBandGain(3, this.value)">
+            <span class="eq-freq-label">250Hz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-4" min="-12" max="12" step="0.5" value="-1" oninput="audioEngine.setBandGain(4, this.value)">
+            <span class="eq-freq-label">500Hz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-5" min="-12" max="12" step="0.5" value="0.5" oninput="audioEngine.setBandGain(5, this.value)">
+            <span class="eq-freq-label">1kHz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-6" min="-12" max="12" step="0.5" value="2" oninput="audioEngine.setBandGain(6, this.value)">
+            <span class="eq-freq-label">2kHz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-7" min="-12" max="12" step="0.5" value="2.5" oninput="audioEngine.setBandGain(7, this.value)">
+            <span class="eq-freq-label">4kHz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-8" min="-12" max="12" step="0.5" value="3.5" oninput="audioEngine.setBandGain(8, this.value)">
+            <span class="eq-freq-label">8kHz</span>
+          </div>
+          <div class="eq-column">
+            <input type="range" class="vertical-slider" id="eq-slider-9" min="-12" max="12" step="0.5" value="4.5" oninput="audioEngine.setBandGain(9, this.value)">
+            <span class="eq-freq-label">16kHz</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Spatial Orbit Audio Tab (8D / 10D / 16D + Desktop Interactive Radar) -->
+      <div class="eq-tab-pane" data-eq-pane="orbit" data-eq-drawer="main">
+        <div class="spatial-orbit-card">
+          <div class="spatial-orbit-header">
+            <div class="spatial-orbit-title-wrap">
+              <span class="spatial-orbit-title">Spatial Orbit Audio</span>
+              <span id="eq-orbit-status" class="orbit-status-badge">OFF</span>
+            </div>
+            <span class="orbit-headphone-hint">🎧 Headphone</span>
+          </div>
+          <div class="spatial-orbit-body">
+            <div class="spatial-orbit-controls">
+              <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
+                <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">
+                  <span class="orbit-mode-main">Off</span>
+                  <span class="orbit-mode-sub">Normal</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">
+                  <span class="orbit-mode-main">8D</span>
+                  <span class="orbit-mode-sub">Orbit</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">
+                  <span class="orbit-mode-main">10D</span>
+                  <span class="orbit-mode-sub">Depth</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">
+                  <span class="orbit-mode-main">16D</span>
+                  <span class="orbit-mode-sub">Infinity</span>
+                </button>
               </div>
+              <div class="orbit-speed-row">
+                <span class="orbit-speed-label">Speed</span>
+                <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
+                  <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
+                  <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
+                  <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+                </div>
+              </div>
+              <button type="button" id="eq-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
             </div>
-            <button type="button" id="eq-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
+            <div class="spatial-orbit-radar-wrap">
+              <canvas id="eq-orbit-radar" class="orbit-radar-canvas" width="132" height="132" title="Geser titik untuk arahkan suara secara manual"></canvas>
+              <span class="orbit-radar-caption">Drag untuk arah manual</span>
+            </div>
           </div>
-          <div class="spatial-orbit-radar-wrap">
-            <canvas id="eq-orbit-radar" class="orbit-radar-canvas" width="112" height="112" title="Geser titik untuk arahkan suara secara manual"></canvas>
-            <span class="orbit-radar-caption">Drag untuk arah manual</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="eq-bars-container">
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-0" min="-12" max="12" step="0.5" value="3.5" oninput="audioEngine.setBandGain(0, this.value)">
-          <span class="eq-freq-label">32Hz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-1" min="-12" max="12" step="0.5" value="4" oninput="audioEngine.setBandGain(1, this.value)">
-          <span class="eq-freq-label">64Hz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-2" min="-12" max="12" step="0.5" value="1.5" oninput="audioEngine.setBandGain(2, this.value)">
-          <span class="eq-freq-label">125Hz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-3" min="-12" max="12" step="0.5" value="-1.5" oninput="audioEngine.setBandGain(3, this.value)">
-          <span class="eq-freq-label">250Hz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-4" min="-12" max="12" step="0.5" value="-1" oninput="audioEngine.setBandGain(4, this.value)">
-          <span class="eq-freq-label">500Hz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-5" min="-12" max="12" step="0.5" value="0.5" oninput="audioEngine.setBandGain(5, this.value)">
-          <span class="eq-freq-label">1kHz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-6" min="-12" max="12" step="0.5" value="2" oninput="audioEngine.setBandGain(6, this.value)">
-          <span class="eq-freq-label">2kHz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-7" min="-12" max="12" step="0.5" value="2.5" oninput="audioEngine.setBandGain(7, this.value)">
-          <span class="eq-freq-label">4kHz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-8" min="-12" max="12" step="0.5" value="3.5" oninput="audioEngine.setBandGain(8, this.value)">
-          <span class="eq-freq-label">8kHz</span>
-        </div>
-        <div class="eq-column">
-          <input type="range" class="vertical-slider" id="eq-slider-9" min="-12" max="12" step="0.5" value="4.5" oninput="audioEngine.setBandGain(9, this.value)">
-          <span class="eq-freq-label">16kHz</span>
+          <p class="orbit-footnote">Suara jernih &amp; setara audio normal. Otomatis reset ke Off tiap app dibuka.</p>
         </div>
       </div>
     </div>
@@ -1884,133 +1914,159 @@
             <span>Studio Cinema DSP Equalizer</span>
           </div>
           <div class="cinema-eq-status-row">
-            <span class="cinema-eq-badge">Dolby Atmos & Nahimic 3D Engine</span>
-            <span class="cinema-limiter-badge"><span class="limiter-dot" aria-hidden="true"></span> <span class="limiter-text">Studio Limiter: Aktif</span></span>
+            <span class="cinema-eq-badge">Dolby & Nahimic 3D</span>
+            <span class="cinema-limiter-badge"><span class="limiter-dot" aria-hidden="true"></span> <span class="limiter-text">Limiter: Aktif</span></span>
           </div>
         </div>
         <button id="btn-close-cinema-eq" class="cinema-eq-close-btn" title="Tutup Equalizer">✕</button>
       </div>
 
-      <!-- Real-Time Frequency Response Curve Canvas -->
-      <div class="cinema-eq-curve-wrap">
-        <div class="cinema-eq-curve-header">
-          <span class="cinema-eq-curve-title">Respon Frekuensi Real-Time</span>
-          <span class="cinema-eq-curve-range">32-bit Floating DSP</span>
-        </div>
-        <canvas id="cinema-eq-curve-canvas" width="430" height="75"></canvas>
-        <div class="cinema-eq-curve-legend">
-          <span>32Hz</span>
-          <span>125Hz</span>
-          <span>1kHz</span>
-          <span>4kHz</span>
-          <span>16kHz</span>
-        </div>
+      <!-- Segmented Tabs: Equalizer vs Spatial 8D/10D/16D -->
+      <div class="eq-segmented-tabs" role="tablist" aria-label="Cinema DSP Sections">
+        <button type="button" class="eq-seg-tab active" role="tab" aria-selected="true" data-eq-drawer="cinema" data-eq-tab="eq">Equalizer</button>
+        <button type="button" class="eq-seg-tab" role="tab" aria-selected="false" data-eq-drawer="cinema" data-eq-tab="orbit">
+          <span>Spatial 8D / 16D</span>
+          <span class="eq-tab-orbit-badge" id="cinema-tab-orbit-badge" aria-hidden="true"></span>
+        </button>
       </div>
 
-      <!-- Preset Selector Chips -->
-      <div class="cinema-eq-presets">
-        <button class="cinema-preset-btn active" data-preset="dolby">🎧 Dolby Atmos 3D</button>
-        <button class="cinema-preset-btn" data-preset="nahimic">Nahimic Clarity</button>
-        <button class="cinema-preset-btn" data-preset="bassHeavy">🔊 Bass Boost Extreme</button>
-        <button class="cinema-preset-btn" data-preset="vocal">🎤 Vocal Presence</button>
-        <button class="cinema-preset-btn" data-preset="electronic">🎛️ EDM / Synth</button>
-        <button class="cinema-preset-btn" data-preset="flat">🎵 Flat / Natural</button>
-      </div>
-
-      <!-- Dual Acoustic Enhancers (Sub-Bass + 3D Spatial Soundstage) -->
-      <div class="cinema-eq-dual-controls">
-        <div class="cinema-bass-boost-box">
-          <div class="cinema-bass-header">
-            <span>Sub-Bass Booster</span>
-            <span id="cinema-bass-boost-val" style="color: var(--primary);">+3 dB</span>
+      <div class="eq-tab-pane active" data-eq-pane="eq" data-eq-drawer="cinema">
+        <!-- Real-Time Frequency Response Curve Canvas -->
+        <div class="cinema-eq-curve-wrap">
+          <div class="cinema-eq-curve-header">
+            <span class="cinema-eq-curve-title">Respon Frekuensi</span>
+            <span class="cinema-eq-curve-range">32-bit DSP</span>
           </div>
-          <input type="range" id="cinema-bass-boost-slider" class="slider" min="0" max="16" value="3" step="0.5">
+          <canvas id="cinema-eq-curve-canvas" width="430" height="60"></canvas>
+          <div class="cinema-eq-curve-legend">
+            <span>32Hz</span>
+            <span>125Hz</span>
+            <span>1kHz</span>
+            <span>4kHz</span>
+            <span>16kHz</span>
+          </div>
         </div>
 
-        <div class="cinema-bass-boost-box">
-          <div class="cinema-bass-header">
-            <span>3D Spatial Soundstage</span>
-            <span id="cinema-spatial-width-val" style="color: #06b6d4;">135% (3D Surround)</span>
-          </div>
-          <input type="range" id="cinema-spatial-width-slider" class="slider" min="0" max="200" value="135" step="5">
+        <!-- Preset Selector Chips -->
+        <div class="cinema-eq-presets">
+          <button class="cinema-preset-btn active" data-preset="dolby">Dolby Atmos</button>
+          <button class="cinema-preset-btn" data-preset="nahimic">Nahimic</button>
+          <button class="cinema-preset-btn" data-preset="bassHeavy">Bass Extreme</button>
+          <button class="cinema-preset-btn" data-preset="vocal">Vocal</button>
+          <button class="cinema-preset-btn" data-preset="electronic">EDM / Synth</button>
+          <button class="cinema-preset-btn" data-preset="flat">Flat / Natural</button>
         </div>
-      </div>
 
-      <!-- Spatial Orbit Audio (8D / 10D / 16D + Desktop Interactive Radar) -->
-      <div class="spatial-orbit-card cinema-spatial-orbit-card">
-        <div class="spatial-orbit-header">
-          <div class="spatial-orbit-title-wrap">
-            <span class="spatial-orbit-title">Spatial Orbit Audio</span>
-            <span id="cinema-orbit-status" class="orbit-status-badge">OFF</span>
-          </div>
-          <span class="orbit-headphone-hint">🎧 Headphone</span>
-        </div>
-        <div class="spatial-orbit-body">
-          <div class="spatial-orbit-controls">
-            <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
-              <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">Off</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">8D</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">10D</button>
-              <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">16D</button>
+        <!-- Dual Acoustic Enhancers (Sub-Bass + 3D Spatial Soundstage) -->
+        <div class="cinema-eq-dual-controls">
+          <div class="cinema-bass-boost-box">
+            <div class="cinema-bass-header">
+              <span>Sub-Bass</span>
+              <span id="cinema-bass-boost-val" style="color: var(--primary);">+3 dB</span>
             </div>
-            <div class="orbit-speed-row">
-              <span class="orbit-speed-label">Speed</span>
-              <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
-                <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
-                <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
-                <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+            <input type="range" id="cinema-bass-boost-slider" class="slider" min="0" max="16" value="3" step="0.5">
+          </div>
+
+          <div class="cinema-bass-boost-box">
+            <div class="cinema-bass-header">
+              <span>3D Soundstage</span>
+              <span id="cinema-spatial-width-val" style="color: #06b6d4;">135% 3D</span>
+            </div>
+            <input type="range" id="cinema-spatial-width-slider" class="slider" min="0" max="200" value="135" step="5">
+          </div>
+        </div>
+
+        <!-- 10-Band Graphic Equalizer Sliders -->
+        <div class="cinema-eq-bars-container">
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-0" min="-12" max="12" step="0.5" value="3.5">
+            <span class="eq-freq-label">32Hz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-1" min="-12" max="12" step="0.5" value="4">
+            <span class="eq-freq-label">64Hz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-2" min="-12" max="12" step="0.5" value="1.5">
+            <span class="eq-freq-label">125Hz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-3" min="-12" max="12" step="0.5" value="-1.5">
+            <span class="eq-freq-label">250Hz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-4" min="-12" max="12" step="0.5" value="-1">
+            <span class="eq-freq-label">500Hz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-5" min="-12" max="12" step="0.5" value="0.5">
+            <span class="eq-freq-label">1kHz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-6" min="-12" max="12" step="0.5" value="2">
+            <span class="eq-freq-label">2kHz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-7" min="-12" max="12" step="0.5" value="2.5">
+            <span class="eq-freq-label">4kHz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-8" min="-12" max="12" step="0.5" value="3.5">
+            <span class="eq-freq-label">8kHz</span>
+          </div>
+          <div class="cinema-eq-column">
+            <input type="range" class="vertical-slider" id="cinema-eq-slider-9" min="-12" max="12" step="0.5" value="4.5">
+            <span class="eq-freq-label">16kHz</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Spatial Orbit Audio Tab (8D / 10D / 16D + Desktop Interactive Radar) -->
+      <div class="eq-tab-pane" data-eq-pane="orbit" data-eq-drawer="cinema">
+        <div class="spatial-orbit-card cinema-spatial-orbit-card">
+          <div class="spatial-orbit-header">
+            <div class="spatial-orbit-title-wrap">
+              <span class="spatial-orbit-title">Spatial Orbit Audio</span>
+              <span id="cinema-orbit-status" class="orbit-status-badge">OFF</span>
+            </div>
+            <span class="orbit-headphone-hint">🎧 Headphone</span>
+          </div>
+          <div class="spatial-orbit-body">
+            <div class="spatial-orbit-controls">
+              <div class="orbit-mode-group" role="group" aria-label="Spatial Orbit Mode">
+                <button type="button" class="orbit-mode-btn active" data-orbit-mode="off">
+                  <span class="orbit-mode-main">Off</span>
+                  <span class="orbit-mode-sub">Normal</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="8d">
+                  <span class="orbit-mode-main">8D</span>
+                  <span class="orbit-mode-sub">Orbit</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="10d">
+                  <span class="orbit-mode-main">10D</span>
+                  <span class="orbit-mode-sub">Depth</span>
+                </button>
+                <button type="button" class="orbit-mode-btn" data-orbit-mode="16d">
+                  <span class="orbit-mode-main">16D</span>
+                  <span class="orbit-mode-sub">Infinity</span>
+                </button>
               </div>
+              <div class="orbit-speed-row">
+                <span class="orbit-speed-label">Speed</span>
+                <div class="orbit-speed-group" role="group" aria-label="Spatial Orbit Speed">
+                  <button type="button" class="orbit-speed-btn" data-orbit-speed="chill">Chill</button>
+                  <button type="button" class="orbit-speed-btn active" data-orbit-speed="normal">Normal</button>
+                  <button type="button" class="orbit-speed-btn" data-orbit-speed="dynamic">Dynamic</button>
+                </div>
+              </div>
+              <button type="button" id="cinema-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
             </div>
-            <button type="button" id="cinema-orbit-auto-btn" class="orbit-auto-btn" style="display: none;">↻ Auto Orbit</button>
+            <div class="spatial-orbit-radar-wrap">
+              <canvas id="cinema-orbit-radar" class="orbit-radar-canvas" width="132" height="132" title="Geser titik untuk arahkan suara secara manual"></canvas>
+              <span class="orbit-radar-caption">Drag untuk arah manual</span>
+            </div>
           </div>
-          <div class="spatial-orbit-radar-wrap">
-            <canvas id="cinema-orbit-radar" class="orbit-radar-canvas" width="112" height="112" title="Geser titik untuk arahkan suara secara manual"></canvas>
-            <span class="orbit-radar-caption">Drag untuk arah manual</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- 10-Band Graphic Equalizer Sliders -->
-      <div class="cinema-eq-bars-container">
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-0" min="-12" max="12" step="0.5" value="3.5">
-          <span class="eq-freq-label">32Hz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-1" min="-12" max="12" step="0.5" value="4">
-          <span class="eq-freq-label">64Hz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-2" min="-12" max="12" step="0.5" value="1.5">
-          <span class="eq-freq-label">125Hz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-3" min="-12" max="12" step="0.5" value="-1.5">
-          <span class="eq-freq-label">250Hz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-4" min="-12" max="12" step="0.5" value="-1">
-          <span class="eq-freq-label">500Hz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-5" min="-12" max="12" step="0.5" value="0.5">
-          <span class="eq-freq-label">1kHz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-6" min="-12" max="12" step="0.5" value="2">
-          <span class="eq-freq-label">2kHz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-7" min="-12" max="12" step="0.5" value="2.5">
-          <span class="eq-freq-label">4kHz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-8" min="-12" max="12" step="0.5" value="3.5">
-          <span class="eq-freq-label">8kHz</span>
-        </div>
-        <div class="cinema-eq-column">
-          <input type="range" class="vertical-slider" id="cinema-eq-slider-9" min="-12" max="12" step="0.5" value="4.5">
-          <span class="eq-freq-label">16kHz</span>
+          <p class="orbit-footnote">Suara jernih &amp; setara audio normal. Otomatis reset ke Off tiap app dibuka.</p>
         </div>
       </div>
     </div>
@@ -2018,12 +2074,12 @@
 
   <!-- Application Logic Scripts -->
   <script src="/js/audio-cache.js?v=4.72.0"></script>
-  <script src="/js/audio-engine.js?v=4.76.0"></script>
+  <script src="/js/audio-engine.js?v=4.76.1"></script>
   <script src="/js/yt-player.js?v=4.73.3"></script>
   <script src="/js/taste-engine.js?v=4.73.0"></script>
   <script src="/js/suno-studio.js?v=4.70.3"></script>
   <script src="/js/motion-lyrics.js?v=1.0.6"></script>
   <script src="/js/ambient-mode.js?v=1.0.4"></script>
-  <script src="/js/app.js?v=4.82.18"></script>
+  <script src="/js/app.js?v=4.82.19"></script>
 </body>
 </html>
