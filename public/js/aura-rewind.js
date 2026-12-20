@@ -1030,6 +1030,7 @@
                 <span class="rewind-period-chevron">▾</span>
               </div>
               <div class="rewind-chrome-right">
+                <button type="button" class="rewind-pause-btn" id="rewind-pause-btn" title="${en ? 'Pause / Resume (Space)' : 'Jeda / Lanjut (Spasi)'}" aria-label="${en ? 'Pause auto-advance' : 'Jeda otomatis'}">⏸</button>
                 <button type="button" class="rewind-bgm-btn" id="rewind-bgm-btn" title="Audio BGM">🔇 ${en ? 'Sound' : 'Suara'}</button>
                 <button type="button" class="rewind-close-btn" id="rewind-close-btn" title="${en ? 'Close' : 'Tutup'}" aria-label="Close">✕</button>
               </div>
@@ -1037,6 +1038,19 @@
           </div>
 
           <div class="rewind-slide-body" id="rewind-slide-body"></div>
+
+          <div class="rewind-desktop-footer" id="rewind-desktop-footer">
+            <button type="button" class="rewind-footer-nav-btn" id="rewind-footer-prev">← ${en ? 'Back' : 'Sebelumnya'}</button>
+            <div class="rewind-chapter-pills" id="rewind-chapter-pills">
+              ${(en
+                ? ['Intro', 'Time', '#1 Song', 'Top 5 Songs', 'Top 5 Artists', 'Persona', 'Poster']
+                : ['Intro', 'Waktu', 'Lagu #1', 'Top 5 Lagu', 'Top 5 Artis', 'Persona', 'Poster']
+              ).map((lbl, idx) => `
+                <button type="button" class="rewind-chapter-pill" data-chapter-idx="${idx}">${escHtml(lbl)}</button>
+              `).join('')}
+            </div>
+            <button type="button" class="rewind-footer-nav-btn rewind-footer-next" id="rewind-footer-next">${en ? 'Next' : 'Berikutnya'} →</button>
+          </div>
         </div>
 
         <button type="button" class="rewind-desktop-nav" id="rewind-next-arrow" aria-label="${en ? 'Next slide' : 'Slide berikutnya'}">
@@ -1069,6 +1083,34 @@
         e.stopPropagation();
         this.toggleBgm();
       });
+      const pauseBtn = overlay.querySelector('#rewind-pause-btn');
+      if (pauseBtn) {
+        pauseBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.togglePause();
+        });
+      }
+      const footerPrev = overlay.querySelector('#rewind-footer-prev');
+      if (footerPrev) {
+        footerPrev.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.prevSlide();
+        });
+      }
+      const footerNext = overlay.querySelector('#rewind-footer-next');
+      if (footerNext) {
+        footerNext.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.nextSlide();
+        });
+      }
+      overlay.querySelectorAll('.rewind-chapter-pill').forEach(pill => {
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const idx = Number(pill.getAttribute('data-chapter-idx'));
+          if (Number.isFinite(idx)) this.goToSlide(idx);
+        });
+      });
 
       // Click backdrop to close on desktop
       overlay.addEventListener('click', (e) => {
@@ -1089,6 +1131,7 @@
       const isInteractive = (target) => Boolean(target.closest('button, select, input, a, .rewind-poster-actions, .rewind-theme-swatches'));
 
       slideBody.addEventListener('pointerdown', (e) => {
+        if (window.innerWidth >= 900) return;
         if (isInteractive(e.target)) return;
         this._holdTriggered = false;
         this._pointerStartX = e.clientX;
@@ -1102,6 +1145,7 @@
 
       slideBody.addEventListener('pointerup', (e) => {
         clearTimeout(this._holdTimeout);
+        if (window.innerWidth >= 900) return;
         if (isInteractive(e.target)) return;
         if (this._holdTriggered) {
           this._holdTriggered = false;
@@ -1202,6 +1246,25 @@
       }, ms);
     }
 
+    togglePause() {
+      if (this._currentSlide >= TOTAL_SLIDES - 1 || !this._currentData || this._currentData.isEmpty) return;
+      if (this._isPaused) this._resumeTimer();
+      else this._pauseTimer();
+    }
+
+    _syncPauseBtn() {
+      if (!this._overlayEl) return;
+      const pauseBtn = this._overlayEl.querySelector('#rewind-pause-btn');
+      if (!pauseBtn) return;
+      const en = this.isEn();
+      const disabled = !this._currentData || this._currentData.isEmpty || this._currentSlide >= TOTAL_SLIDES - 1;
+      pauseBtn.disabled = disabled;
+      pauseBtn.textContent = this._isPaused ? '▶' : '⏸';
+      pauseBtn.title = this._isPaused
+        ? (en ? 'Resume (Space)' : 'Lanjut (Spasi)')
+        : (en ? 'Pause (Space)' : 'Jeda (Spasi)');
+    }
+
     _pauseTimer() {
       if (this._isPaused) return;
       this._isPaused = true;
@@ -1211,6 +1274,7 @@
         this._timerRemaining = Math.max(300, this._timerRemaining - elapsed);
         this._clearSlideTimer();
       }
+      this._syncPauseBtn();
     }
 
     _resumeTimer() {
@@ -1218,6 +1282,7 @@
       this._isPaused = false;
       if (this._stageEl) this._stageEl.classList.remove('is-paused');
       this._startSlideTimer(this._timerRemaining);
+      this._syncPauseBtn();
     }
 
     _cancelCountAnim() {
@@ -1264,6 +1329,17 @@
       const nextBtn = this._overlayEl.querySelector('#rewind-next-arrow');
       if (prevBtn) prevBtn.disabled = activeIdx <= 0 || isEmpty;
       if (nextBtn) nextBtn.disabled = activeIdx >= TOTAL_SLIDES - 1 || isEmpty;
+
+      const footerPrev = this._overlayEl.querySelector('#rewind-footer-prev');
+      const footerNext = this._overlayEl.querySelector('#rewind-footer-next');
+      if (footerPrev) footerPrev.disabled = activeIdx <= 0 || isEmpty;
+      if (footerNext) footerNext.disabled = activeIdx >= TOTAL_SLIDES - 1 || isEmpty;
+
+      this._overlayEl.querySelectorAll('.rewind-chapter-pill').forEach((pill, i) => {
+        pill.classList.toggle('active', i === activeIdx);
+        pill.disabled = isEmpty;
+      });
+      this._syncPauseBtn();
     }
 
     _renderSlide(idx) {
@@ -1299,24 +1375,31 @@
       if (idx === 0) {
         html = `
           <div class="rewind-slide-intro rewind-slide-enter">
-            <div class="rewind-intro-ring">
-              <img class="rewind-intro-avatar" src="${escHtml(userAvatar)}" alt="${escHtml(userName)}" onerror="this.src='/images/avatar.jpg'">
+            <div class="rewind-intro-visual">
+              <div class="rewind-intro-ring">
+                <img class="rewind-intro-avatar" src="${escHtml(userAvatar)}" alt="${escHtml(userName)}" onerror="this.src='/images/avatar.jpg'">
+              </div>
             </div>
-            <div class="rewind-kicker">${en ? 'YOUR SOUND JOURNEY' : 'PERJALANAN MUSIKMU'}</div>
-            <div class="rewind-intro-title">${escHtml(data.label)}</div>
-            <div class="rewind-subline">${en ? `Hey ${escHtml(userName)}, ready to rewind the tracks that stayed with you?` : `Hai ${escHtml(userName)}, siap putar balik lagu-lagu yang paling sering nemenin kamu?`}</div>
-            ${data.isPreviewFromHistory ? `<div class="rewind-preview-pill">✨ ${en ? 'Preview from recent history' : 'Pratinjau dari riwayat & favorit'}</div>` : ''}
-            <div class="rewind-tap-hint">${en ? 'Tap right to continue →' : 'Tap kanan untuk lanjut →'}</div>
+            <div class="rewind-intro-text">
+              <div class="rewind-kicker">${en ? 'YOUR SOUND JOURNEY' : 'PERJALANAN MUSIKMU'}</div>
+              <div class="rewind-intro-title">${escHtml(data.label)}</div>
+              <div class="rewind-subline">${en ? `Hey ${escHtml(userName)}, ready to rewind the tracks that stayed with you?` : `Hai ${escHtml(userName)}, siap putar balik lagu-lagu yang paling sering nemenin kamu?`}</div>
+              ${data.isPreviewFromHistory ? `<div class="rewind-preview-pill">✨ ${en ? 'Preview from recent history' : 'Pratinjau dari riwayat & favorit'}</div>` : ''}
+              <button type="button" class="rewind-desktop-start-btn" onclick="window.auraRewind.nextSlide()">${en ? 'Start Rewind →' : 'Mulai Rewind →'}</button>
+              <div class="rewind-tap-hint">${en ? 'Tap right to continue →' : 'Tap kanan untuk lanjut →'}</div>
+            </div>
           </div>
         `;
       } else if (idx === 1) {
         const nonstopHrs = data.totalHours >= 1 ? `${data.totalHours} ${en ? 'hours' : 'jam'}` : `${data.totalMinutes} ${en ? 'minutes' : 'menit'}`;
         html = `
           <div class="rewind-slide-stats rewind-slide-enter">
-            <div class="rewind-kicker">${en ? 'LISTENING TIME' : 'TOTAL WAKTU DENGAR'}</div>
-            <div class="rewind-big-counter" id="rewind-minutes-counter">0</div>
-            <div class="rewind-big-unit">${en ? 'Minutes Played' : 'Menit Mendengarkan'}</div>
-            <div class="rewind-fun-fact">🎧 ${en ? `That equals <b>${escHtml(nonstopHrs)}</b> of pure soundtrack.` : `Setara <b>${escHtml(nonstopHrs)}</b> musik nonstop nemenin harimu.`}</div>
+            <div class="rewind-stats-hero">
+              <div class="rewind-kicker">${en ? 'LISTENING TIME' : 'TOTAL WAKTU DENGAR'}</div>
+              <div class="rewind-big-counter" id="rewind-minutes-counter">0</div>
+              <div class="rewind-big-unit">${en ? 'Minutes Played' : 'Menit Mendengarkan'}</div>
+              <div class="rewind-fun-fact">🎧 ${en ? `That equals <b>${escHtml(nonstopHrs)}</b> of pure soundtrack.` : `Setara <b>${escHtml(nonstopHrs)}</b> musik nonstop nemenin harimu.`}</div>
+            </div>
             <div class="rewind-stat-grid">
               <div class="rewind-stat-pill">
                 <div class="rewind-stat-pill-val">${formatNumber(data.totalPlays)}</div>
@@ -1338,26 +1421,41 @@
         const topMins = Math.max(1, Math.round((top.seconds || 180) / 60));
         html = `
           <div class="rewind-slide-top1 rewind-slide-enter">
-            <div class="rewind-kicker">${en ? 'YOUR #1 SONG' : 'LAGU #1 PALING DIPUTAR'}</div>
-            <div class="rewind-vinyl-stage">
-              <div class="rewind-vinyl-disc"></div>
-              <img class="rewind-top1-cover" src="${escHtml(top.thumbnail)}" alt="${escHtml(top.title)}" onerror="this.src='/images/supermix.jpg'">
+            <div class="rewind-top1-visual">
+              <div class="rewind-kicker rewind-mobile-only-kicker">${en ? 'YOUR #1 SONG' : 'LAGU #1 PALING DIPUTAR'}</div>
+              <div class="rewind-vinyl-stage">
+                <div class="rewind-vinyl-disc"></div>
+                <img class="rewind-top1-cover" src="${escHtml(top.thumbnail)}" alt="${escHtml(top.title)}" onerror="this.src='/images/supermix.jpg'">
+              </div>
             </div>
-            <div class="rewind-top1-title">${escHtml(top.title)}</div>
-            <div class="rewind-top1-artist">${escHtml(cleanArtistName(top.artist))}</div>
-            <div class="rewind-spotlight-chips">
-              <span class="rewind-chip">🔁 ${formatNumber(top.plays)}× ${en ? 'plays' : 'diputar'}</span>
-              <span class="rewind-chip">⏱ ${formatNumber(topMins)} ${en ? 'min' : 'menit'}</span>
+            <div class="rewind-top1-meta">
+              <div class="rewind-kicker rewind-desktop-only-kicker">${en ? 'YOUR #1 SONG' : 'LAGU #1 PALING DIPUTAR'}</div>
+              <div class="rewind-top1-title">${escHtml(top.title)}</div>
+              <div class="rewind-top1-artist">${escHtml(cleanArtistName(top.artist))}</div>
+              <div class="rewind-spotlight-chips">
+                <span class="rewind-chip">🔁 ${formatNumber(top.plays)}× ${en ? 'plays' : 'diputar'}</span>
+                <span class="rewind-chip">⏱ ${formatNumber(topMins)} ${en ? 'min' : 'menit'}</span>
+              </div>
             </div>
           </div>
         `;
       } else if (idx === 3) {
         const top5 = data.topTracks.slice(0, 5);
+        const top1 = top5[0];
         const maxPlays = Math.max(1, ...top5.map(t => Number(t.plays) || 1));
         html = `
-          <div class="rewind-slide-enter">
-            <div class="rewind-kicker">${en ? 'ON HEAVY ROTATION' : 'PALING SERING DIULANG'}</div>
-            <div class="rewind-headline">${en ? 'Your Top 5 Songs' : 'Top 5 Lagu Favorit'}</div>
+          <div class="rewind-slide-top5 rewind-slide-enter">
+            <div class="rewind-top5-header">
+              <div class="rewind-kicker">${en ? 'ON HEAVY ROTATION' : 'PALING SERING DIULANG'}</div>
+              <div class="rewind-headline">${en ? 'Your Top 5 Songs' : 'Top 5 Lagu Favorit'}</div>
+              <div class="rewind-top5-desktop-summary">
+                <img src="${escHtml(top1.thumbnail)}" alt="${escHtml(top1.title)}" onerror="this.src='/images/supermix.jpg'">
+                <div>
+                  <div class="rewind-top5-summary-title">${escHtml(top1.title)}</div>
+                  <div class="rewind-top5-summary-meta">${formatNumber(data.totalPlays)}× ${en ? 'total plays' : 'total putaran'} • ${formatNumber(data.uniqueTracks)} ${en ? 'unique tracks' : 'lagu unik'}</div>
+                </div>
+              </div>
+            </div>
             <div class="rewind-track-list">
               ${top5.map((t, i) => {
                 const pct = Math.max(14, Math.round(((Number(t.plays) || 1) / maxPlays) * 100));
@@ -1382,56 +1480,65 @@
         const topAMins = Math.max(1, Math.round((topA.seconds || 180) / 60));
         const others = data.topArtists.slice(1, 5);
         html = `
-          <div class="rewind-slide-enter">
-            <div class="rewind-kicker" style="text-align:center;">${en ? 'TOP ARTISTS' : 'ARTIS PALING SETIA'}</div>
-            <div class="rewind-artist-spotlight">
-              <div class="rewind-artist-avatar-wrap">
-                <img class="rewind-artist-avatar" src="${escHtml(topA.thumbnail)}" alt="${escHtml(topA.name)}" onerror="this.src='/images/supermix.jpg'">
-                <span class="rewind-artist-crown">#1 ARTIST</span>
-              </div>
-              <div class="rewind-artist-top-name">${escHtml(topA.name)}</div>
-              <div class="rewind-artist-top-meta">${formatNumber(topA.plays)}× ${en ? 'plays' : 'diputar'} • ${formatNumber(topAMins)} ${en ? 'min' : 'menit'}</div>
-            </div>
-            <div class="rewind-artist-grid">
-              ${others.map((a, i) => `
-                <div class="rewind-artist-mini" style="--i:${i + 1}">
-                  <img src="${escHtml(a.thumbnail)}" alt="${escHtml(a.name)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
-                  <div class="rewind-artist-mini-info">
-                    <div class="rewind-artist-mini-name">#${i + 2} ${escHtml(a.name)}</div>
-                    <div class="rewind-artist-mini-meta">${formatNumber(a.plays)}× ${en ? 'plays' : 'putaran'}</div>
-                  </div>
+          <div class="rewind-slide-artists rewind-slide-enter">
+            <div class="rewind-artists-left">
+              <div class="rewind-kicker" style="text-align:center;">${en ? 'TOP ARTISTS' : 'ARTIS PALING SETIA'}</div>
+              <div class="rewind-artist-spotlight">
+                <div class="rewind-artist-avatar-wrap">
+                  <img class="rewind-artist-avatar" src="${escHtml(topA.thumbnail)}" alt="${escHtml(topA.name)}" onerror="this.src='/images/supermix.jpg'">
+                  <span class="rewind-artist-crown">#1 ARTIST</span>
                 </div>
-              `).join('')}
+                <div class="rewind-artist-top-name">${escHtml(topA.name)}</div>
+                <div class="rewind-artist-top-meta">${formatNumber(topA.plays)}× ${en ? 'plays' : 'diputar'} • ${formatNumber(topAMins)} ${en ? 'min' : 'menit'}</div>
+              </div>
+            </div>
+            <div class="rewind-artists-right">
+              <div class="rewind-artists-right-title">${en ? 'Runners-Up in Your Rotation' : 'Artis Favorit Lainnya'}</div>
+              <div class="rewind-artist-grid">
+                ${others.map((a, i) => `
+                  <div class="rewind-artist-mini" style="--i:${i + 1}">
+                    <img src="${escHtml(a.thumbnail)}" alt="${escHtml(a.name)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
+                    <div class="rewind-artist-mini-info">
+                      <div class="rewind-artist-mini-name">#${i + 2} ${escHtml(a.name)}</div>
+                      <div class="rewind-artist-mini-meta">${formatNumber(a.plays)}× ${en ? 'plays' : 'putaran'}</div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
             </div>
           </div>
         `;
       } else if (idx === 5) {
         const maxCount = Math.max(1, ...data.timeSlots.map(s => s.count));
         html = `
-          <div class="rewind-slide-enter">
-            <div class="rewind-kicker">${en ? 'LISTENING RHYTHM' : 'JAM FAVORIT & PERSONA'}</div>
-            <div class="rewind-headline">${en ? 'Your Aura Persona' : 'Aura Persona Kamu'}</div>
-            <div class="rewind-hours-card">
-              <div class="rewind-hours-bars">
-                ${data.timeSlots.map(slot => {
-                  const pct = slot.count > 0 ? Math.max(16, Math.round((slot.count / maxCount) * 100)) : 8;
-                  const isPeak = slot.key === data.peakSlot.key && slot.count > 0;
-                  return `
-                    <div class="rewind-hour-col ${isPeak ? 'is-peak' : ''}">
-                      <div class="rewind-hour-bar-wrap">
-                        <div class="rewind-hour-bar" style="height:${pct}%"></div>
+          <div class="rewind-slide-persona rewind-slide-enter">
+            <div class="rewind-persona-left">
+              <div class="rewind-kicker">${en ? 'LISTENING RHYTHM' : 'JAM FAVORIT & PERSONA'}</div>
+              <div class="rewind-headline">${en ? 'Your Aura Persona' : 'Aura Persona Kamu'}</div>
+              <div class="rewind-hours-card">
+                <div class="rewind-hours-bars">
+                  ${data.timeSlots.map(slot => {
+                    const pct = slot.count > 0 ? Math.max(16, Math.round((slot.count / maxCount) * 100)) : 8;
+                    const isPeak = slot.key === data.peakSlot.key && slot.count > 0;
+                    return `
+                      <div class="rewind-hour-col ${isPeak ? 'is-peak' : ''}">
+                        <div class="rewind-hour-bar-wrap">
+                          <div class="rewind-hour-bar" style="height:${pct}%"></div>
+                        </div>
+                        <span class="rewind-hour-label">${escHtml(slot.label)}</span>
                       </div>
-                      <span class="rewind-hour-label">${escHtml(slot.label)}</span>
-                    </div>
-                  `;
-                }).join('')}
+                    `;
+                  }).join('')}
+                </div>
               </div>
             </div>
-            <div class="rewind-persona-card">
-              <div class="rewind-persona-icon">${data.persona.icon}</div>
-              <div class="rewind-persona-title">${escHtml(data.persona.title)}</div>
-              <div class="rewind-persona-desc">${escHtml(data.persona.desc)}</div>
-              ${data.peakMonth ? `<div class="rewind-peak-month-pill">🔥 ${en ? 'Peak Month' : 'Bulan Paling Aktif'}: ${escHtml(data.peakMonth.label)} (${formatNumber(data.peakMonth.minutes)} ${en ? 'min' : 'mnt'})</div>` : (data.longestStreak >= 2 ? `<div class="rewind-peak-month-pill">🔥 ${en ? 'Best Streak' : 'Streak Terbaik'}: ${data.longestStreak} ${en ? 'days' : 'hari'}</div>` : '')}
+            <div class="rewind-persona-right">
+              <div class="rewind-persona-card">
+                <div class="rewind-persona-icon">${data.persona.icon}</div>
+                <div class="rewind-persona-title">${escHtml(data.persona.title)}</div>
+                <div class="rewind-persona-desc">${escHtml(data.persona.desc)}</div>
+                ${data.peakMonth ? `<div class="rewind-peak-month-pill">🔥 ${en ? 'Peak Month' : 'Bulan Paling Aktif'}: ${escHtml(data.peakMonth.label)} (${formatNumber(data.peakMonth.minutes)} ${en ? 'min' : 'mnt'})</div>` : (data.longestStreak >= 2 ? `<div class="rewind-peak-month-pill">🔥 ${en ? 'Best Streak' : 'Streak Terbaik'}: ${data.longestStreak} ${en ? 'days' : 'hari'}</div>` : '')}
+              </div>
             </div>
           </div>
         `;
@@ -1441,56 +1548,66 @@
         const a5 = data.topArtists.slice(0, 5);
         html = `
           <div class="rewind-slide-poster rewind-slide-enter">
-            <div class="rewind-poster-card" id="rewind-poster-card" data-poster-theme="${escHtml(this._posterTheme)}">
-              <div class="rewind-poster-header">
-                <span class="rewind-poster-brand">AURASOUND</span>
-                <span class="rewind-poster-year">${escHtml(data.shortLabel.toUpperCase())}</span>
-              </div>
-              <div class="rewind-poster-hero">
-                <img class="rewind-poster-cover" src="${escHtml(top.thumbnail)}" alt="${escHtml(top.title)}" onerror="this.src='/images/supermix.jpg'">
-                <div class="rewind-poster-hero-meta">
-                  <div class="rewind-poster-mins">${formatNumber(data.totalMinutes)}</div>
-                  <div class="rewind-poster-mins-lbl">${en ? 'Minutes Listened' : 'Menit Mendengarkan'}</div>
-                  <span class="rewind-poster-persona-tag">${data.persona.icon} ${escHtml(data.persona.title)}</span>
+            <div class="rewind-poster-preview-col">
+              <div class="rewind-poster-card" id="rewind-poster-card" data-poster-theme="${escHtml(this._posterTheme)}">
+                <div class="rewind-poster-header">
+                  <span class="rewind-poster-brand">AURASOUND</span>
+                  <span class="rewind-poster-year">${escHtml(data.shortLabel.toUpperCase())}</span>
                 </div>
-              </div>
-              <div class="rewind-poster-cols">
-                <div>
-                  <div class="rewind-poster-col-title">${en ? 'TOP SONGS' : 'TOP LAGU'}</div>
-                  ${t5.map((t, i) => `<div class="rewind-poster-col-item">${i + 1}. ${escHtml(t.title)}</div>`).join('')}
+                <div class="rewind-poster-hero">
+                  <img class="rewind-poster-cover" src="${escHtml(top.thumbnail)}" alt="${escHtml(top.title)}" onerror="this.src='/images/supermix.jpg'">
+                  <div class="rewind-poster-hero-meta">
+                    <div class="rewind-poster-mins">${formatNumber(data.totalMinutes)}</div>
+                    <div class="rewind-poster-mins-lbl">${en ? 'Minutes Listened' : 'Menit Mendengarkan'}</div>
+                    <span class="rewind-poster-persona-tag">${data.persona.icon} ${escHtml(data.persona.title)}</span>
+                  </div>
                 </div>
-                <div>
-                  <div class="rewind-poster-col-title">${en ? 'TOP ARTISTS' : 'TOP ARTIS'}</div>
-                  ${a5.map((a, i) => `<div class="rewind-poster-col-item">${i + 1}. ${escHtml(a.name)}</div>`).join('')}
+                <div class="rewind-poster-cols">
+                  <div>
+                    <div class="rewind-poster-col-title">${en ? 'TOP SONGS' : 'TOP LAGU'}</div>
+                    ${t5.map((t, i) => `<div class="rewind-poster-col-item">${i + 1}. ${escHtml(t.title)}</div>`).join('')}
+                  </div>
+                  <div>
+                    <div class="rewind-poster-col-title">${en ? 'TOP ARTISTS' : 'TOP ARTIS'}</div>
+                    ${a5.map((a, i) => `<div class="rewind-poster-col-item">${i + 1}. ${escHtml(a.name)}</div>`).join('')}
+                  </div>
                 </div>
-              </div>
-              <div class="rewind-poster-footer">
-                <span>${escHtml(data.label)}</span>
-                <span>${formatNumber(data.totalPlays)} ${en ? 'plays' : 'putaran'}</span>
+                <div class="rewind-poster-footer">
+                  <span>${escHtml(data.label)}</span>
+                  <span>${formatNumber(data.totalPlays)} ${en ? 'plays' : 'putaran'}</span>
+                </div>
               </div>
             </div>
 
-            <div class="rewind-theme-swatches">
-              <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'aurora' ? 'active' : ''}" data-theme="aurora" onclick="window.auraRewind.setPosterTheme('aurora')">
-                <span class="rewind-swatch-dot dot-aurora"></span> Aurora
-              </button>
-              <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian" onclick="window.auraRewind.setPosterTheme('obsidian')">
-                <span class="rewind-swatch-dot dot-obsidian"></span> Obsidian
-              </button>
-              <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'sunset' ? 'active' : ''}" data-theme="sunset" onclick="window.auraRewind.setPosterTheme('sunset')">
-                <span class="rewind-swatch-dot dot-sunset"></span> Sunset
-              </button>
-            </div>
+            <div class="rewind-poster-controls-col">
+              <div class="rewind-poster-studio-copy">
+                <div class="rewind-kicker">${en ? 'SHARE & ARCHIVE' : 'BAGIKAN & SIMPAN'}</div>
+                <div class="rewind-headline">${en ? 'Your Rewind Poster' : 'Poster Aura Rewind'}</div>
+                <div class="rewind-subline">${en ? 'Pick your favorite card theme, export a sharp 1080×1920 PNG poster, or save your Top 20 tracks directly into Playlists.' : 'Pilih tema warna favoritmu, unduh poster HD 1080×1920 PNG untuk dibagikan, atau simpan Top 20 lagu langsung ke Playlist Saya.'}</div>
+              </div>
 
-            <div class="rewind-poster-actions">
-              <button type="button" class="rewind-action-btn rewind-action-primary" id="btn-rewind-download" onclick="window.auraRewind.downloadPosterPng()">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                ${en ? 'Save PNG' : 'Download PNG'}
-              </button>
-              <button type="button" class="rewind-action-btn rewind-action-secondary" id="btn-rewind-playlist" onclick="window.auraRewind.saveRewindPlaylist()">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
-                ${en ? 'Save Playlist' : 'Simpan Playlist'}
-              </button>
+              <div class="rewind-theme-swatches">
+                <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'aurora' ? 'active' : ''}" data-theme="aurora" onclick="window.auraRewind.setPosterTheme('aurora')">
+                  <span class="rewind-swatch-dot dot-aurora"></span> Aurora
+                </button>
+                <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian" onclick="window.auraRewind.setPosterTheme('obsidian')">
+                  <span class="rewind-swatch-dot dot-obsidian"></span> Obsidian
+                </button>
+                <button type="button" class="rewind-swatch-btn ${this._posterTheme === 'sunset' ? 'active' : ''}" data-theme="sunset" onclick="window.auraRewind.setPosterTheme('sunset')">
+                  <span class="rewind-swatch-dot dot-sunset"></span> Sunset
+                </button>
+              </div>
+
+              <div class="rewind-poster-actions">
+                <button type="button" class="rewind-action-btn rewind-action-primary" id="btn-rewind-download" onclick="window.auraRewind.downloadPosterPng()">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  ${en ? 'Save PNG' : 'Download PNG'}
+                </button>
+                <button type="button" class="rewind-action-btn rewind-action-secondary" id="btn-rewind-playlist" onclick="window.auraRewind.saveRewindPlaylist()">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
+                  ${en ? 'Save Playlist' : 'Simpan Playlist'}
+                </button>
+              </div>
             </div>
           </div>
         `;
