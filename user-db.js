@@ -378,6 +378,12 @@ function cleanArtistName(raw) {
   return str.split('•')[0].split(',')[0].trim().slice(0, 80) || 'AuraSound';
 }
 
+function isPlaceholderThumb(url) {
+  if (!url || typeof url !== 'string') return true;
+  const u = url.trim().toLowerCase();
+  return !u || u.includes('/icons/icon.svg') || u.includes('/images/supermix.jpg') || u.includes('/images/avatar.jpg');
+}
+
 function createEmptyRewindBucket() {
   return {
     totalSeconds: 0,
@@ -485,7 +491,7 @@ function recordRewindPlay(rawKey, payload = {}) {
     existingTrack.lastPlayedAt = playedAt;
     if (track.title) existingTrack.title = String(track.title).slice(0, 160);
     if (track.artist) existingTrack.artist = String(track.artist).slice(0, 120);
-    if (thumb && thumb !== '/icons/icon.svg') existingTrack.thumbnail = thumb;
+    if (!isPlaceholderThumb(thumb)) existingTrack.thumbnail = thumb;
     if (track.duration) existingTrack.duration = String(track.duration).slice(0, 16);
     if (track.type) existingTrack.type = String(track.type).slice(0, 24);
   } else {
@@ -506,8 +512,8 @@ function recordRewindPlay(rawKey, payload = {}) {
   if (existingArtist && typeof existingArtist === 'object') {
     existingArtist.plays = (Number(existingArtist.plays) || 0) + 1;
     existingArtist.seconds = (Number(existingArtist.seconds) || 0) + playedSeconds;
-    if (!existingArtist.thumbnail || existingArtist.thumbnail === '/icons/icon.svg') {
-      existingArtist.thumbnail = thumb || '/icons/icon.svg';
+    if (isPlaceholderThumb(existingArtist.thumbnail) && !isPlaceholderThumb(thumb)) {
+      existingArtist.thumbnail = thumb;
     }
   } else {
     bucket.artists[artistKey] = {
@@ -562,7 +568,7 @@ function mergeUserRewindStats(rawKey, incomingStats) {
         ex.lastPlayedAt = Math.max(Number(ex.lastPlayedAt) || 0, Number(t.lastPlayedAt) || 0);
         if (t.title) ex.title = String(t.title).slice(0, 160);
         if (t.artist) ex.artist = String(t.artist).slice(0, 120);
-        if (t.thumbnail && (!ex.thumbnail || ex.thumbnail === '/icons/icon.svg')) {
+        if (t.thumbnail && !isPlaceholderThumb(t.thumbnail) && isPlaceholderThumb(ex.thumbnail)) {
           ex.thumbnail = String(t.thumbnail).slice(0, 400);
         }
         if (t.duration) ex.duration = String(t.duration).slice(0, 16);
@@ -590,7 +596,7 @@ function mergeUserRewindStats(rawKey, incomingStats) {
         ex.plays = Math.max(Number(ex.plays) || 0, Math.max(0, Math.round(Number(a.plays) || 0)));
         ex.seconds = Math.max(Number(ex.seconds) || 0, Math.max(0, Math.round(Number(a.seconds) || 0)));
         if (a.name) ex.name = String(a.name).slice(0, 80);
-        if (a.thumbnail && (!ex.thumbnail || ex.thumbnail === '/icons/icon.svg')) {
+        if (a.thumbnail && !isPlaceholderThumb(a.thumbnail) && isPlaceholderThumb(ex.thumbnail)) {
           ex.thumbnail = String(a.thumbnail).slice(0, 400);
         }
       } else {

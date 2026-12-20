@@ -2857,6 +2857,34 @@ app.get('/api/rewind/thumb-proxy', async (req, res) => {
   }
 });
 
+app.get('/api/rewind/artist-avatar', async (req, res) => {
+  try {
+    const name = String(req.query.name || '').trim().slice(0, 80);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    if (!name || /^(suno\b|aurasound\b|unknown\b)/i.test(name)) {
+      return res.json({ success: true, avatar: null });
+    }
+    const isPlaceholder = (u) => {
+      if (!u || typeof u !== 'string') return true;
+      const lower = u.toLowerCase();
+      return lower.includes('/images/supermix.jpg') || lower.includes('/icons/icon.svg') || lower.includes('/images/avatar.jpg');
+    };
+    const { artistInfo, allOfficialTracks } = await fetchArtistOfficialCatalog(name);
+    if (artistInfo && !isPlaceholder(artistInfo.avatar)) {
+      return res.json({ success: true, avatar: artistInfo.avatar });
+    }
+    if (Array.isArray(allOfficialTracks) && allOfficialTracks.length > 0) {
+      const found = allOfficialTracks.find(t => t && !isPlaceholder(t.thumbnail));
+      if (found) {
+        return res.json({ success: true, avatar: found.thumbnail });
+      }
+    }
+    return res.json({ success: true, avatar: null });
+  } catch (err) {
+    return res.json({ success: true, avatar: null });
+  }
+});
+
 
 
 // ==========================================

@@ -52,15 +52,34 @@
     return 210;
   }
 
-  function getBestThumb(track) {
-    if (track && typeof track.thumbnail === 'string' && track.thumbnail.trim() && !track.thumbnail.includes('/icons/icon.svg')) {
-      return track.thumbnail.trim();
+  function isPlaceholderThumb(url) {
+    if (!url || typeof url !== 'string') return true;
+    const u = url.trim().toLowerCase();
+    return !u || u.includes('/icons/icon.svg') || u.includes('/images/supermix.jpg') || u.includes('/images/avatar.jpg');
+  }
+
+  function upgradeYtThumb(url) {
+    if (!url || typeof url !== 'string') return url;
+    // Replace 4:3 hqdefault.jpg (which adds black top/bottom bars) with 16:9 mqdefault.jpg
+    if (/i\.ytimg\.com\/vi\/[a-zA-Z0-9_-]{11}\/hqdefault\.jpg/i.test(url)) {
+      return url.replace(/\/hqdefault\.jpg/i, '/mqdefault.jpg');
     }
-    if (track && track.id && (!track.type || track.type === 'youtube')) {
-      return `https://i.ytimg.com/vi/${encodeURIComponent(track.id)}/hqdefault.jpg`;
+    return url;
+  }
+
+  function getBestThumb(track) {
+    if (track && !isPlaceholderThumb(track.thumbnail)) {
+      return upgradeYtThumb(track.thumbnail.trim());
+    }
+    if (track && track.id && /^[a-zA-Z0-9_-]{11}$/.test(String(track.id)) && (!track.type || track.type === 'youtube')) {
+      return `https://i.ytimg.com/vi/${encodeURIComponent(track.id)}/mqdefault.jpg`;
     }
     return '/images/supermix.jpg';
   }
+
+  const ARTIST_AVATAR_CACHE_KEY = 'aurasound_rewind_artist_avatars_v1';
+  const ARTIST_AVATAR_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+  const ARTIST_AVATAR_MAX = 60;
 
   function toMonthKey(date) {
     const d = date instanceof Date ? date : new Date(date || Date.now());
@@ -482,7 +501,7 @@
       if (bucket.artists[artistKey]) {
         bucket.artists[artistKey].plays = (Number(bucket.artists[artistKey].plays) || 0) + 1;
         bucket.artists[artistKey].seconds = (Number(bucket.artists[artistKey].seconds) || 0) + secs;
-        if (!bucket.artists[artistKey].thumbnail || bucket.artists[artistKey].thumbnail === '/icons/icon.svg') {
+        if (isPlaceholderThumb(bucket.artists[artistKey].thumbnail) && !isPlaceholderThumb(thumb)) {
           bucket.artists[artistKey].thumbnail = thumb;
         }
       } else {
@@ -636,6 +655,9 @@
         if (ex) {
           ex.plays += t.plays;
           ex.seconds += t.seconds;
+          if (isPlaceholderThumb(ex.thumbnail) && !isPlaceholderThumb(t.thumbnail)) {
+            ex.thumbnail = t.thumbnail;
+          }
         } else {
           artistMap.set(aKey, {
             name: aName,
@@ -767,7 +789,22 @@
       const totalMinutes = raw.totalSeconds > 0 ? Math.max(1, Math.round(raw.totalSeconds / 60)) : 0;
       const totalHours = +(totalMinutes / 60).toFixed(1);
       const topTracks = raw.tracks.slice(0, 20).map(t => ({ ...t, thumbnail: getBestThumb(t) }));
-      const topArtists = raw.artists.slice(0, 5).map(a => ({ ...a, thumbnail: a.thumbnail && a.thumbnail !== '/icons/icon.svg' ? a.thumbnail : (topTracks.find(t => cleanArtistName(t.artist).toLowerCase() === String(a.name || '').toLowerCase())?.thumbnail || '/images/supermix.jpg') }));
+      const topArtists = raw.artists.slice(0, 5).map(a => {
+        const aKey = String(a.name || '').toLowerCase();
+        const cachedAvatar = this._getCachedArtistAvatar(a.name);
+        let resolvedThumb = '/images/supermix.jpg';
+        if (cachedAvatar && !isPlaceholderThumb(cachedAvatar)) {
+          resolvedThumb = cachedAvatar;
+        } else if (!isPlaceholderThumb(a.thumbnail)) {
+          resolvedThumb = upgradeYtThumb(a.thumbnail);
+        } else {
+          const trackMatch = raw.tracks.find(t =>
+            cleanArtistName(t.artist).toLowerCase() === aKey && !isPlaceholderThumb(getBestThumb(t))
+          );
+          if (trackMatch) resolvedThumb = getBestThumb(trackMatch);
+        }
+        return { ...a, thumbnail: resolvedThumb };
+      });
 
       // 5 Time-of-Day slots
       const sumRange = (idxs) => idxs.reduce((acc, h) => acc + (Number(raw.hours[h]) || 0), 0);
@@ -964,6 +1001,7 @@
       this._renderPeriodSelect();
       this._renderSlide(0);
       this._prepareBgmForTopTrack();
+      this._hydrateTopArtistAvatars();
     }
 
     switchPeriod(combinedVal) {
@@ -979,6 +1017,77 @@
       if (this._stageEl) this._stageEl.classList.remove('is-paused');
       this._renderSlide(0);
       this._prepareBgmForTopTrack();
+      this._hydrateTopArtistAvatars();
+    }
+
+    _loadArtistAvatarCache() {
+      try {
+        const raw = localStorage.getItem(ARTIST_AVATAR_CACHE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      } catch (e) {
+        return {};
+      }
+    }
+
+    _getCachedArtistAvatar(name) {
+      if (!name) return null;
+      const key = String(name).trim().toLowerCase();
+      const cache = this._loadArtistAvatarCache();
+      const entry = cache[key];
+      if (!entry || !entry.url || !entry.ts) return null;
+      if ((Date.now() - entry.ts) > ARTIST_AVATAR_TTL_MS) return null;
+      return isPlaceholderThumb(entry.url) ? null : entry.url;
+    }
+
+    _saveCachedArtistAvatar(name, url) {
+      if (!name || isPlaceholderThumb(url)) return;
+      const key = String(name).trim().toLowerCase();
+      const cache = this._loadArtistAvatarCache();
+      cache[key] = { url, ts: Date.now() };
+      const entries = Object.entries(cache);
+      if (entries.length > ARTIST_AVATAR_MAX) {
+        entries.sort((a, b) => (Number(b[1]?.ts) || 0) - (Number(a[1]?.ts) || 0));
+        const pruned = {};
+        for (let i = 0; i < ARTIST_AVATAR_MAX; i++) pruned[entries[i][0]] = entries[i][1];
+        try { localStorage.setItem(ARTIST_AVATAR_CACHE_KEY, JSON.stringify(pruned)); } catch (e) {}
+        return;
+      }
+      try { localStorage.setItem(ARTIST_AVATAR_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
+    }
+
+    async _hydrateTopArtistAvatars() {
+      const data = this._currentData;
+      if (!data || !Array.isArray(data.topArtists) || data.topArtists.length === 0) return;
+      const periodKeySnapshot = data.periodKey;
+
+      await Promise.allSettled(data.topArtists.slice(0, 5).map(async (artist) => {
+        if (!artist || !artist.name) return;
+        if (/^(suno\b|aurasound\b|unknown\b)/i.test(artist.name)) return;
+        const aKey = String(artist.name).trim().toLowerCase();
+        const cached = this._getCachedArtistAvatar(artist.name);
+        if (cached) {
+          artist.thumbnail = cached;
+          return;
+        }
+        try {
+          const res = await fetch(`/api/rewind/artist-avatar?name=${encodeURIComponent(artist.name)}`);
+          if (!res.ok) return;
+          const json = await res.json();
+          if (!json || !json.success || !json.avatar || isPlaceholderThumb(json.avatar)) return;
+          const avatarUrl = upgradeYtThumb(json.avatar);
+          this._saveCachedArtistAvatar(artist.name, avatarUrl);
+          if (!this._currentData || this._currentData.periodKey !== periodKeySnapshot) return;
+          artist.thumbnail = avatarUrl;
+          if (this._overlayEl) {
+            this._overlayEl.querySelectorAll('img[data-rewind-artist-key]').forEach(img => {
+              if (img.getAttribute('data-rewind-artist-key') === aKey) {
+                img.src = avatarUrl;
+              }
+            });
+          }
+        } catch (e) {}
+      }));
     }
 
     close() {
@@ -1462,7 +1571,7 @@
                 return `
                   <div class="rewind-track-row" style="--i:${i}">
                     <div class="rewind-rank">${i + 1}</div>
-                    <img class="rewind-row-thumb" src="${escHtml(t.thumbnail)}" alt="${escHtml(t.title)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
+                    <img class="rewind-row-thumb" data-yt-id="${escHtml(t.id)}" src="${escHtml(t.thumbnail)}" alt="${escHtml(t.title)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
                     <div class="rewind-row-info">
                       <div class="rewind-row-title">${escHtml(t.title)}</div>
                       <div class="rewind-row-artist">${escHtml(cleanArtistName(t.artist))}</div>
@@ -1485,7 +1594,7 @@
               <div class="rewind-kicker" style="text-align:center;">${en ? 'TOP ARTISTS' : 'ARTIS PALING SETIA'}</div>
               <div class="rewind-artist-spotlight">
                 <div class="rewind-artist-avatar-wrap">
-                  <img class="rewind-artist-avatar" src="${escHtml(topA.thumbnail)}" alt="${escHtml(topA.name)}" onerror="this.src='/images/supermix.jpg'">
+                  <img class="rewind-artist-avatar" data-rewind-artist-key="${escHtml(String(topA.name || '').trim().toLowerCase())}" src="${escHtml(topA.thumbnail)}" alt="${escHtml(topA.name)}" onerror="this.src='/images/supermix.jpg'">
                   <span class="rewind-artist-crown">#1 ARTIST</span>
                 </div>
                 <div class="rewind-artist-top-name">${escHtml(topA.name)}</div>
@@ -1497,7 +1606,7 @@
               <div class="rewind-artist-grid">
                 ${others.map((a, i) => `
                   <div class="rewind-artist-mini" style="--i:${i + 1}">
-                    <img src="${escHtml(a.thumbnail)}" alt="${escHtml(a.name)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
+                    <img data-rewind-artist-key="${escHtml(String(a.name || '').trim().toLowerCase())}" src="${escHtml(a.thumbnail)}" alt="${escHtml(a.name)}" loading="lazy" onerror="this.src='/images/supermix.jpg'">
                     <div class="rewind-artist-mini-info">
                       <div class="rewind-artist-mini-name">#${i + 2} ${escHtml(a.name)}</div>
                       <div class="rewind-artist-mini-meta">${formatNumber(a.plays)}× ${en ? 'plays' : 'putaran'}</div>
