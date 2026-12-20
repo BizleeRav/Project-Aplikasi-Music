@@ -235,6 +235,7 @@ class App {
     try { this.checkPWAInstall(); } catch (e) { console.error('Error checking PWA install:', e); }
     try { this.initEntranceAnimation(); } catch (e) { console.error('Error in entrance animation:', e); }
     try { this.initSmartNetworkAndLifecycle(); } catch (e) { console.error('Error in smart network lifecycle:', e); }
+    try { if (window.auraRewind) window.auraRewind.init(this); } catch (e) { console.error('Error initializing Aura Rewind:', e); }
   }
 
   initElements() {
@@ -611,6 +612,7 @@ class App {
         }
         this.syncProfileUI();
         this.syncGoogleUI();
+        if (window.auraRewind) window.auraRewind.onUserChanged();
       }
     } catch (e) {
       console.warn('syncUserFromDb warning:', e);
@@ -832,6 +834,7 @@ class App {
     this.favorites = this.loadFavorites();
     this.playlists = this.loadPlaylists();
     this.syncPlaylistsFromServer();
+    if (window.auraRewind) window.auraRewind.onUserChanged();
 
     this.syncProfileUI();
     this.syncGoogleUI();
@@ -1623,6 +1626,7 @@ class App {
 
     this.nativeAudio.addEventListener('ended', () => {
       setBufferingState(false);
+      if (window.auraRewind && this.currentTrack) window.auraRewind.onTrackComplete(this.currentTrack);
       this.playNext();
     });
 
@@ -1678,8 +1682,14 @@ class App {
 
   initEventListeners() {
     // Save playback state when window closes or unloads
-    window.addEventListener('beforeunload', () => this.persistPlaybackState());
-    window.addEventListener('pagehide', () => this.persistPlaybackState());
+    window.addEventListener('beforeunload', () => {
+      if (window.auraRewind) window.auraRewind.flushCurrentSession(true);
+      this.persistPlaybackState();
+    });
+    window.addEventListener('pagehide', () => {
+      if (window.auraRewind) window.auraRewind.flushCurrentSession(true);
+      this.persistPlaybackState();
+    });
 
     // Navigation Tabs
     document.querySelectorAll('.nav-link').forEach(link => {
@@ -7843,6 +7853,8 @@ class App {
     // Show loading state in detail view immediately
     if (sections) sections.style.display = 'none';
     if (chips) chips.style.display = 'none';
+    const rewindSlotHide = document.getElementById('aura-rewind-home-slot');
+    if (rewindSlotHide) rewindSlotHide.style.display = 'none';
     detailView.style.display = 'block';
     detailView.innerHTML = `
       <div class="home-album-detail">
@@ -8669,6 +8681,8 @@ class App {
     }
     if (sections) sections.style.display = '';
     if (chips) chips.style.display = 'flex';
+    const rewindSlotShow = document.getElementById('aura-rewind-home-slot');
+    if (rewindSlotShow) rewindSlotShow.style.display = '';
   }
 
   shuffleCopy(arr) {
@@ -8789,6 +8803,8 @@ class App {
 
     if (sections) sections.style.display = 'none';
     if (chips) chips.style.display = 'none';
+    const rewindSlotLiked = document.getElementById('aura-rewind-home-slot');
+    if (rewindSlotLiked) rewindSlotLiked.style.display = 'none';
     detailView.style.display = 'block';
 
     const isEn = (this.userProfile?.lang === 'en');
@@ -9420,6 +9436,7 @@ class App {
       this.currentTrackPlayStartTime = Date.now();
       window.tasteEngine.recordTrackStart(track);
     }
+    if (window.auraRewind) window.auraRewind.onTrackStart(track);
     this.recordTrackToHistory(track);
 
     if (!track.type) {
@@ -10736,6 +10753,9 @@ class App {
     let dur = duration;
     if ((!dur || dur <= 0 || !isFinite(dur)) && this.currentTrack) {
       dur = Number(this.currentTrack.seconds) || this.parseDuration(this.currentTrack.duration);
+    }
+    if (window.auraRewind && this.currentTrack) {
+      window.auraRewind.onProgressTick(this.currentTrack, current, dur, this.isPlayingState());
     }
 
     if (this.progressBar && dur > 0) {

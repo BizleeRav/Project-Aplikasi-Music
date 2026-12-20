@@ -313,6 +313,316 @@ function saveUserTaste(rawKey, tasteProfile) {
   return updateUserProfile(rawKey, { tasteProfile });
 }
 
+// ==========================================
+// AURA REWIND (Compact Monthly Aggregated Storage)
+// ==========================================
+const MAX_REWIND_TRACKS_PER_MONTH = 150;
+const MAX_REWIND_ARTISTS_PER_MONTH = 80;
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const DAY_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+function ensureUserForRewind(rawKey) {
+  const all = getAllUsers();
+  let user = getUser(rawKey);
+  const normKey = normalizeUserKey(rawKey);
+  if (!user) {
+    if (!normKey) return null;
+    const now = Date.now();
+    const isEmail = String(rawKey).includes('@');
+    user = {
+      id: normKey,
+      email: isEmail ? String(rawKey).trim().toLowerCase() : '',
+      name: 'User',
+      avatar: '/images/avatar.jpg',
+      lang: 'id',
+      provider: isEmail ? 'google' : 'device',
+      googleId: null,
+      createdAt: now,
+      lastLoginAt: now,
+      favorites: [],
+      playHistory: [],
+      tasteProfile: null,
+      rewindStats: {}
+    };
+    all[normKey] = user;
+  }
+  if (!user.rewindStats || typeof user.rewindStats !== 'object' || Array.isArray(user.rewindStats)) {
+    user.rewindStats = {};
+  }
+  return user;
+}
+
+function normalizeMonthKey(monthKey, ts) {
+  if (typeof monthKey === 'string' && MONTH_KEY_RE.test(monthKey.trim())) {
+    return monthKey.trim();
+  }
+  const d = new Date(Number(ts) || Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function normalizeDayKey(dayKey, ts) {
+  if (typeof dayKey === 'string' && DAY_KEY_RE.test(dayKey.trim())) {
+    return dayKey.trim();
+  }
+  const d = new Date(Number(ts) || Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function cleanArtistName(raw) {
+  const str = String(raw || 'AuraSound');
+  return str.split('•')[0].split(',')[0].trim().slice(0, 80) || 'AuraSound';
+}
+
+function createEmptyRewindBucket() {
+  return {
+    totalSeconds: 0,
+    totalPlays: 0,
+    tracks: {},
+    artists: {},
+    hours: new Array(24).fill(0),
+    activeDays: []
+  };
+}
+
+function ensureRewindBucketShape(bucket) {
+  const b = (bucket && typeof bucket === 'object' && !Array.isArray(bucket)) ? bucket : createEmptyRewindBucket();
+  b.totalSeconds = Math.max(0, Math.round(Number(b.totalSeconds) || 0));
+  b.totalPlays = Math.max(0, Math.round(Number(b.totalPlays) || 0));
+  if (!b.tracks || typeof b.tracks !== 'object' || Array.isArray(b.tracks)) b.tracks = {};
+  if (!b.artists || typeof b.artists !== 'object' || Array.isArray(b.artists)) b.artists = {};
+  if (!Array.isArray(b.hours) || b.hours.length !== 24) {
+    const hrs = new Array(24).fill(0);
+    if (Array.isArray(b.hours)) {
+      for (let i = 0; i < Math.min(24, b.hours.length); i++) {
+        hrs[i] = Math.max(0, Math.round(Number(b.hours[i]) || 0));
+      }
+    }
+    b.hours = hrs;
+  }
+  if (!Array.isArray(b.activeDays)) b.activeDays = [];
+  return b;
+}
+
+function pruneRewindBucket(bucket) {
+  const trackEntries = Object.entries(bucket.tracks || {});
+  if (trackEntries.length > MAX_REWIND_TRACKS_PER_MONTH) {
+    trackEntries.sort((a, b) => {
+      const scoreA = (Number(a[1]?.plays) || 0) * 180 + (Number(a[1]?.seconds) || 0);
+      const scoreB = (Number(b[1]?.plays) || 0) * 180 + (Number(b[1]?.seconds) || 0);
+      return scoreB - scoreA;
+    });
+    const prunedTracks = {};
+    for (let i = 0; i < MAX_REWIND_TRACKS_PER_MONTH; i++) {
+      prunedTracks[trackEntries[i][0]] = trackEntries[i][1];
+    }
+    bucket.tracks = prunedTracks;
+  }
+
+  const artistEntries = Object.entries(bucket.artists || {});
+  if (artistEntries.length > MAX_REWIND_ARTISTS_PER_MONTH) {
+    artistEntries.sort((a, b) => {
+      const scoreA = (Number(a[1]?.plays) || 0) * 180 + (Number(a[1]?.seconds) || 0);
+      const scoreB = (Number(b[1]?.plays) || 0) * 180 + (Number(b[1]?.seconds) || 0);
+      return scoreB - scoreA;
+    });
+    const prunedArtists = {};
+    for (let i = 0; i < MAX_REWIND_ARTISTS_PER_MONTH; i++) {
+      prunedArtists[artistEntries[i][0]] = artistEntries[i][1];
+    }
+    bucket.artists = prunedArtists;
+  }
+
+  if (Array.isArray(bucket.activeDays) && bucket.activeDays.length > 31) {
+    bucket.activeDays = Array.from(new Set(bucket.activeDays.filter(d => DAY_KEY_RE.test(d)))).sort().slice(-31);
+  }
+  return bucket;
+}
+
+function getUserRewindStats(rawKey) {
+  const user = getUser(rawKey);
+  if (!user || !user.rewindStats || typeof user.rewindStats !== 'object') return {};
+  return user.rewindStats;
+}
+
+function recordRewindPlay(rawKey, payload = {}) {
+  if (!rawKey || !payload || typeof payload !== 'object') return null;
+  const { track, completed = false } = payload;
+  if (!track || !track.id) return null;
+
+  const rawSeconds = Math.round(Number(payload.playedSeconds) || 0);
+  if (!completed && rawSeconds < 30) return null;
+  if (completed && rawSeconds < 15) return null;
+
+  const playedSeconds = Math.min(1800, Math.max(15, rawSeconds));
+  const playedAt = Number(payload.playedAt) || Date.now();
+  const monthKey = normalizeMonthKey(payload.monthKey, playedAt);
+  const dayKey = normalizeDayKey(payload.dayKey, playedAt);
+  const rawHour = payload.hour !== undefined ? Number(payload.hour) : new Date(playedAt).getHours();
+  const hour = Number.isFinite(rawHour) ? Math.min(23, Math.max(0, Math.floor(rawHour))) : 0;
+
+  const all = getAllUsers();
+  const user = ensureUserForRewind(rawKey);
+  if (!user) return null;
+
+  const bucket = ensureRewindBucketShape(user.rewindStats[monthKey]);
+  bucket.totalSeconds += playedSeconds;
+  bucket.totalPlays += 1;
+
+  const trackId = String(track.id).slice(0, 128);
+  const artistName = cleanArtistName(track.artist);
+  const artistKey = artistName.toLowerCase();
+  const thumb = typeof track.thumbnail === 'string' ? track.thumbnail.slice(0, 400) : '/icons/icon.svg';
+
+  const existingTrack = bucket.tracks[trackId];
+  if (existingTrack && typeof existingTrack === 'object') {
+    existingTrack.plays = (Number(existingTrack.plays) || 0) + 1;
+    existingTrack.seconds = (Number(existingTrack.seconds) || 0) + playedSeconds;
+    existingTrack.lastPlayedAt = playedAt;
+    if (track.title) existingTrack.title = String(track.title).slice(0, 160);
+    if (track.artist) existingTrack.artist = String(track.artist).slice(0, 120);
+    if (thumb && thumb !== '/icons/icon.svg') existingTrack.thumbnail = thumb;
+    if (track.duration) existingTrack.duration = String(track.duration).slice(0, 16);
+    if (track.type) existingTrack.type = String(track.type).slice(0, 24);
+  } else {
+    bucket.tracks[trackId] = {
+      id: trackId,
+      title: String(track.title || 'Untitled').slice(0, 160),
+      artist: String(track.artist || 'AuraSound').slice(0, 120),
+      thumbnail: thumb || '/icons/icon.svg',
+      type: String(track.type || 'youtube').slice(0, 24),
+      duration: String(track.duration || '0:00').slice(0, 16),
+      plays: 1,
+      seconds: playedSeconds,
+      lastPlayedAt: playedAt
+    };
+  }
+
+  const existingArtist = bucket.artists[artistKey];
+  if (existingArtist && typeof existingArtist === 'object') {
+    existingArtist.plays = (Number(existingArtist.plays) || 0) + 1;
+    existingArtist.seconds = (Number(existingArtist.seconds) || 0) + playedSeconds;
+    if (!existingArtist.thumbnail || existingArtist.thumbnail === '/icons/icon.svg') {
+      existingArtist.thumbnail = thumb || '/icons/icon.svg';
+    }
+  } else {
+    bucket.artists[artistKey] = {
+      name: artistName,
+      plays: 1,
+      seconds: playedSeconds,
+      thumbnail: thumb || '/icons/icon.svg'
+    };
+  }
+
+  bucket.hours[hour] = (Number(bucket.hours[hour]) || 0) + 1;
+  if (!bucket.activeDays.includes(dayKey) && bucket.activeDays.length < 31) {
+    bucket.activeDays.push(dayKey);
+    bucket.activeDays.sort();
+  }
+
+  pruneRewindBucket(bucket);
+  user.rewindStats[monthKey] = bucket;
+  user.updatedAt = Date.now();
+  all[user.id] = user;
+  persistToDisk();
+  return bucket;
+}
+
+function mergeUserRewindStats(rawKey, incomingStats) {
+  if (!rawKey || !incomingStats || typeof incomingStats !== 'object' || Array.isArray(incomingStats)) {
+    return getUserRewindStats(rawKey);
+  }
+
+  const all = getAllUsers();
+  const user = ensureUserForRewind(rawKey);
+  if (!user) return {};
+
+  for (const monthKey of Object.keys(incomingStats)) {
+    if (!MONTH_KEY_RE.test(monthKey)) continue;
+    const incRaw = incomingStats[monthKey];
+    if (!incRaw || typeof incRaw !== 'object' || Array.isArray(incRaw)) continue;
+
+    const target = ensureRewindBucketShape(user.rewindStats[monthKey]);
+    const inc = ensureRewindBucketShape(incRaw);
+
+    target.totalSeconds = Math.max(target.totalSeconds, inc.totalSeconds);
+    target.totalPlays = Math.max(target.totalPlays, inc.totalPlays);
+
+    for (const [trackId, t] of Object.entries(inc.tracks)) {
+      if (!t || typeof t !== 'object') continue;
+      const safeId = String(trackId).slice(0, 128);
+      const ex = target.tracks[safeId];
+      if (ex && typeof ex === 'object') {
+        ex.plays = Math.max(Number(ex.plays) || 0, Math.max(0, Math.round(Number(t.plays) || 0)));
+        ex.seconds = Math.max(Number(ex.seconds) || 0, Math.max(0, Math.round(Number(t.seconds) || 0)));
+        ex.lastPlayedAt = Math.max(Number(ex.lastPlayedAt) || 0, Number(t.lastPlayedAt) || 0);
+        if (t.title) ex.title = String(t.title).slice(0, 160);
+        if (t.artist) ex.artist = String(t.artist).slice(0, 120);
+        if (t.thumbnail && (!ex.thumbnail || ex.thumbnail === '/icons/icon.svg')) {
+          ex.thumbnail = String(t.thumbnail).slice(0, 400);
+        }
+        if (t.duration) ex.duration = String(t.duration).slice(0, 16);
+        if (t.type) ex.type = String(t.type).slice(0, 24);
+      } else {
+        target.tracks[safeId] = {
+          id: safeId,
+          title: String(t.title || 'Untitled').slice(0, 160),
+          artist: String(t.artist || 'AuraSound').slice(0, 120),
+          thumbnail: String(t.thumbnail || '/icons/icon.svg').slice(0, 400),
+          type: String(t.type || 'youtube').slice(0, 24),
+          duration: String(t.duration || '0:00').slice(0, 16),
+          plays: Math.max(0, Math.round(Number(t.plays) || 0)),
+          seconds: Math.max(0, Math.round(Number(t.seconds) || 0)),
+          lastPlayedAt: Number(t.lastPlayedAt) || 0
+        };
+      }
+    }
+
+    for (const [artistKey, a] of Object.entries(inc.artists)) {
+      if (!a || typeof a !== 'object') continue;
+      const safeKey = String(artistKey).toLowerCase().slice(0, 80);
+      const ex = target.artists[safeKey];
+      if (ex && typeof ex === 'object') {
+        ex.plays = Math.max(Number(ex.plays) || 0, Math.max(0, Math.round(Number(a.plays) || 0)));
+        ex.seconds = Math.max(Number(ex.seconds) || 0, Math.max(0, Math.round(Number(a.seconds) || 0)));
+        if (a.name) ex.name = String(a.name).slice(0, 80);
+        if (a.thumbnail && (!ex.thumbnail || ex.thumbnail === '/icons/icon.svg')) {
+          ex.thumbnail = String(a.thumbnail).slice(0, 400);
+        }
+      } else {
+        target.artists[safeKey] = {
+          name: String(a.name || safeKey).slice(0, 80),
+          plays: Math.max(0, Math.round(Number(a.plays) || 0)),
+          seconds: Math.max(0, Math.round(Number(a.seconds) || 0)),
+          thumbnail: String(a.thumbnail || '/icons/icon.svg').slice(0, 400)
+        };
+      }
+    }
+
+    for (let i = 0; i < 24; i++) {
+      target.hours[i] = Math.max(Number(target.hours[i]) || 0, Number(inc.hours[i]) || 0);
+    }
+
+    const daySet = new Set(target.activeDays.filter(d => DAY_KEY_RE.test(d)));
+    for (const d of inc.activeDays) {
+      if (typeof d === 'string' && DAY_KEY_RE.test(d)) daySet.add(d);
+    }
+    target.activeDays = Array.from(daySet).sort().slice(-31);
+
+    pruneRewindBucket(target);
+    user.rewindStats[monthKey] = target;
+  }
+
+  user.updatedAt = Date.now();
+  all[user.id] = user;
+  persistToDisk();
+  return user.rewindStats;
+}
+
 module.exports = {
   getUser,
   loginOrRegisterUser,
@@ -324,6 +634,9 @@ module.exports = {
   addTrackToHistory,
   getUserTaste,
   saveUserTaste,
+  getUserRewindStats,
+  recordRewindPlay,
+  mergeUserRewindStats,
   getActiveSession,
   setActiveSession,
   clearActiveSession,

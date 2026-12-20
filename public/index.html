@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/css/style.css?v=4.81.13">
   <link rel="stylesheet" href="/css/better-lyrics.css?v=1.16.14">
   <link rel="stylesheet" href="/css/mobile-redesign.css?v=1.0.6">
+  <link rel="stylesheet" href="/css/aura-rewind.css?v=1.0.0">
   <style>
     /* 100% Standalone Cross-Engine Clear Button Elimination (NEVER comma-separated to prevent syntax dropping) */
     input::-webkit-search-cancel-button {
@@ -237,6 +238,13 @@
             Lagu Favorit
           </a>
         </li>
+        <li>
+          <a class="sidebar-rewind-link" id="nav-aura-rewind" href="javascript:void(0)" onclick="window.auraRewind && window.auraRewind.open()">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>
+            <span>Aura Rewind</span>
+            <span class="rewind-nav-badge" id="rewind-nav-badge" style="display:none;">NEW</span>
+          </a>
+        </li>
       </ul>
 
       <div class="sidebar-footer">
@@ -360,6 +368,9 @@
             </div>
             <button type="button" class="ytm-chips-nav-btn ytm-chips-nav-next" id="btn-chips-next" aria-label="Geser kanan">›</button>
           </div>
+
+          <!-- Aura Rewind Auto-Show / Auto-Hide Home Banner Slot -->
+          <div id="aura-rewind-home-slot" class="aura-rewind-home-slot"></div>
 
           <!-- YouTube Music Sections Container -->
           <div id="ytm-home-sections" class="ytm-home-sections">
@@ -1119,6 +1130,12 @@
             </label>
           </div>
         </div>
+
+        <!-- Tombol Permanen Aura Rewind (Rekap Musik) -->
+        <button type="button" class="btn-profile-rewind-link" onclick="document.getElementById('modal-profile').classList.remove('active'); window.auraRewind && window.auraRewind.open();">
+          <span>✨</span>
+          <span>Aura Rewind — Rekap Musik</span>
+        </button>
 
         <!-- Tombol Buka Pengaturan Selera Musik -->
         <button type="button" class="btn-profile-taste-link" onclick="document.getElementById('modal-profile').classList.remove('active'); window.app.openTasteModal();" style="margin-top: 12px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); padding: 10px; border-radius: 10px; font-weight: 700; font-size: 0.85rem; cursor: pointer; transition: all 0.2s ease;">
@@ -2080,6 +2097,7 @@
   <script src="/js/suno-studio.js?v=4.70.3"></script>
   <script src="/js/motion-lyrics.js?v=1.0.6"></script>
   <script src="/js/ambient-mode.js?v=1.0.4"></script>
+  <script src="/js/aura-rewind.js?v=1.0.0"></script>
   <script src="/js/app.js?v=4.82.19"></script>
 </body>
 </html>

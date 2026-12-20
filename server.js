@@ -2731,6 +2731,132 @@ app.post('/api/user/taste', (req, res) => {
   }
 });
 
+// ==========================================
+// 7B. AURA REWIND API (Monthly + Yearly Recap)
+// ==========================================
+function resolveRewindUserKey(req) {
+  const defaultUserKey = (userDb.getActiveSession() && userDb.getActiveSession().email) || null;
+  return (
+    req.headers['x-user-email'] ||
+    req.headers['x-user-id'] ||
+    req.query?.userId ||
+    req.query?.email ||
+    req.body?.userId ||
+    req.body?.email ||
+    req.headers['x-device-id'] ||
+    req.query?.deviceId ||
+    req.body?.deviceId ||
+    defaultUserKey
+  );
+}
+
+app.get('/api/user/rewind', (req, res) => {
+  try {
+    const userKey = resolveRewindUserKey(req);
+    if (!userKey) return res.json({ success: true, rewindStats: {} });
+    const rewindStats = userDb.getUserRewindStats(userKey);
+    res.json({ success: true, rewindStats });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/user/rewind/log', (req, res) => {
+  try {
+    const userKey = resolveRewindUserKey(req);
+    const { track, playedSeconds, playedAt, monthKey, dayKey, hour, completed } = req.body || {};
+    if (!userKey || !track || !track.id) {
+      return res.status(400).json({ success: false, error: 'userKey dan track diperlukan' });
+    }
+    userDb.recordRewindPlay(userKey, {
+      track,
+      playedSeconds,
+      playedAt,
+      monthKey,
+      dayKey,
+      hour,
+      completed: Boolean(completed)
+    });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/user/rewind/sync', (req, res) => {
+  try {
+    const userKey = resolveRewindUserKey(req);
+    const { rewindStats } = req.body || {};
+    if (!userKey || !rewindStats || typeof rewindStats !== 'object' || Array.isArray(rewindStats)) {
+      return res.status(400).json({ success: false, error: 'userKey dan rewindStats diperlukan' });
+    }
+    const merged = userDb.mergeUserRewindStats(userKey, rewindStats);
+    res.json({ success: true, rewindStats: merged });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+const REWIND_THUMB_ALLOWED_HOSTS = [
+  'ytimg.com',
+  'img.youtube.com',
+  'googleusercontent.com',
+  'ggpht.com',
+  'suno.ai',
+  'suno.com',
+  'cloudfront.net',
+  'scdn.co'
+];
+
+function isSafeRewindThumbUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
+      host.startsWith('169.254.') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    return REWIND_THUMB_ALLOWED_HOSTS.some(domain => host === domain || host.endsWith('.' + domain));
+  } catch (e) {
+    return false;
+  }
+}
+
+app.get('/api/rewind/thumb-proxy', async (req, res) => {
+  try {
+    const targetUrl = String(req.query.url || '').trim();
+    if (!isSafeRewindThumbUrl(targetUrl)) {
+      return res.status(400).json({ success: false, error: 'URL thumbnail tidak diizinkan' });
+    }
+    const upstream = await axios.get(targetUrl, {
+      responseType: 'arraybuffer',
+      timeout: 6000,
+      maxContentLength: 5 * 1024 * 1024,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    const contentType = String(upstream.headers['content-type'] || '').toLowerCase();
+    if (!contentType.startsWith('image/')) {
+      return res.status(400).json({ success: false, error: 'Respon bukan gambar valid' });
+    }
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(Buffer.from(upstream.data));
+  } catch (err) {
+    return res.status(502).json({ success: false, error: 'Gagal memuat thumbnail' });
+  }
+});
+
 
 
 // ==========================================
