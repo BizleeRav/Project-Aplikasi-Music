@@ -22,9 +22,11 @@ process.on('unhandledRejection', (err) => {
   logCrash(`FATAL unhandledRejection: ${err?.stack || err}`);
 });
 
-// Ensure background windows (like silent Suno engine) execute JavaScript and DOM without throttling
-app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
+// Cap Chromium disk/media caches & V8 heap for lower desktop RAM footprint.
+// (Background Suno engine sets backgroundThrottling: false per-window so main app can throttle normally in background.)
+app.commandLine.appendSwitch('disk-cache-size', String(50 * 1024 * 1024));
+app.commandLine.appendSwitch('media-cache-size', String(50 * 1024 * 1024));
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512');
 
 if (process.env.RUN_SCRIPT) {
   try {
@@ -59,6 +61,8 @@ let mainWindow = null;
 global.getMainWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
 let sunoLoginWin = null;
 let dynamicIslandWindow = null;
+let dynamicIslandDestroyTimer = null;
+const DYNAMIC_ISLAND_IDLE_DESTROY_MS = 45 * 1000;
 let lastDynamicIslandState = null;
 let activeServerPort = DEFAULT_PORT;
 let internalServerStarted = false;
@@ -179,8 +183,27 @@ function isMainWindowMinimizedOrHidden() {
   return mainWindow.isMinimized() || !mainWindow.isVisible();
 }
 
+function cancelDynamicIslandDestroyTimer() {
+  if (dynamicIslandDestroyTimer) {
+    clearTimeout(dynamicIslandDestroyTimer);
+    dynamicIslandDestroyTimer = null;
+  }
+}
+
+function destroyDynamicIslandWindow() {
+  cancelDynamicIslandDestroyTimer();
+  if (dynamicIslandWindow && !dynamicIslandWindow.isDestroyed()) {
+    try {
+      dynamicIslandWindow.setIgnoreMouseEvents(false);
+    } catch (e) {}
+    dynamicIslandWindow.destroy();
+  }
+  dynamicIslandWindow = null;
+}
+
 function showDynamicIslandOverlay() {
   if (!readDynamicIslandEnabled()) return;
+  cancelDynamicIslandDestroyTimer();
   const win = createDynamicIslandWindow();
   positionDynamicIslandWindow();
   if (win && !win.isDestroyed()) {
@@ -194,7 +217,7 @@ function showDynamicIslandOverlay() {
   }
 }
 
-function hideDynamicIslandOverlay() {
+function hideDynamicIslandOverlay(immediateDestroy = false) {
   if (dynamicIslandWindow && !dynamicIslandWindow.isDestroyed()) {
     // Release WH_MOUSE_LL forwarding hook immediately so Windows mouse cursor never stutters
     try {
@@ -203,6 +226,19 @@ function hideDynamicIslandOverlay() {
     if (dynamicIslandWindow.isVisible()) {
       dynamicIslandWindow.hide();
     }
+    if (immediateDestroy) {
+      destroyDynamicIslandWindow();
+    } else {
+      cancelDynamicIslandDestroyTimer();
+      dynamicIslandDestroyTimer = setTimeout(() => {
+        dynamicIslandDestroyTimer = null;
+        if (dynamicIslandWindow && !dynamicIslandWindow.isDestroyed() && !dynamicIslandWindow.isVisible()) {
+          destroyDynamicIslandWindow();
+        }
+      }, DYNAMIC_ISLAND_IDLE_DESTROY_MS);
+    }
+  } else {
+    cancelDynamicIslandDestroyTimer();
   }
 }
 
@@ -215,7 +251,7 @@ function setDynamicIslandVisible(enabled) {
       hideDynamicIslandOverlay();
     }
   } else {
-    hideDynamicIslandOverlay();
+    hideDynamicIslandOverlay(true);
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('dynamic-island-visibility-changed', Boolean(enabled));
@@ -305,22 +341,33 @@ async function createMainWindow() {
   });
 
   // Auto-show Dynamic Island when AuraSound is minimized/hidden; auto-hide when opened/restored
+  // Also notify renderer so visual/animation loops pause cleanly while hidden
+  const sendBackgroundState = (isBg) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app-window-background', Boolean(isBg));
+    }
+  };
   mainWindow.on('minimize', () => {
+    sendBackgroundState(true);
     showDynamicIslandOverlay();
   });
   mainWindow.on('hide', () => {
+    sendBackgroundState(true);
     showDynamicIslandOverlay();
   });
   mainWindow.on('restore', () => {
+    sendBackgroundState(false);
     hideDynamicIslandOverlay();
   });
   mainWindow.on('show', () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+      sendBackgroundState(false);
       hideDynamicIslandOverlay();
     }
   });
   mainWindow.on('focus', () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+      sendBackgroundState(false);
       hideDynamicIslandOverlay();
     }
   });
@@ -379,6 +426,7 @@ async function createMainWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    cancelDynamicIslandDestroyTimer();
     if (dynamicIslandWindow && !dynamicIslandWindow.isDestroyed()) {
       dynamicIslandWindow.destroy();
       dynamicIslandWindow = null;
@@ -786,7 +834,31 @@ ipcMain.handle('clear-suno-session', async () => {
   return await global.clearSunoElectronSession();
 });
 
-global.getFreshSunoToken = async () => {
+// On-demand Suno warm engine lifecycle driven by Suno Studio tab visibility
+ipcMain.on('suno-studio-active', async () => {
+  try {
+    const sunoSession = session.fromPartition('persist:suno_auth_session');
+    const cookies = await sunoSession.cookies.get({});
+    const hasSession = cookies.some(c =>
+      c && (
+        (c.name === '__session' && c.value && c.value.length > 20) ||
+        (c.name === '__client' && c.value && c.value.length > 20) ||
+        (c.name.startsWith('__client_uat') && c.value && c.value !== '0')
+      )
+    );
+    if (hasSession && typeof global.initWarmSunoEngine === 'function') {
+      global.initWarmSunoEngine().catch(() => {});
+    }
+  } catch (e) {}
+});
+
+ipcMain.on('suno-studio-inactive', () => {
+  if (typeof global.scheduleWarmSunoIdleDestroy === 'function') {
+    global.scheduleWarmSunoIdleDestroy(90 * 1000);
+  }
+});
+
+global.getFreshSunoToken = async ({ allowWakeWarmEngine = false } = {}) => {
   try {
     const sunoSession = session.fromPartition('persist:suno_auth_session');
     const cookies = await sunoSession.cookies.get({});
@@ -902,8 +974,8 @@ global.getFreshSunoToken = async () => {
     }
 
     // If Clerk client cookies exist (user is logged in) but 60s __session JWT expired while app was closed,
-    // wake the silent warm engine so Clerk refreshes __session automatically in background!
-    if (!token && hasClerkClient && typeof global.initWarmSunoEngine === 'function') {
+    // only wake the silent warm engine when explicitly allowed (never on passive startup/background checks).
+    if (allowWakeWarmEngine && !token && hasClerkClient && typeof global.initWarmSunoEngine === 'function') {
       try {
         await global.initWarmSunoEngine();
         if (typeof global.getWarmEngineSessionToken === 'function') {
@@ -942,16 +1014,9 @@ global.getFreshSunoToken = async () => {
   }
 };
 
-let warmEngineBootstrapped = false;
-
 async function checkSunoSessionCookies() {
-  const tok = await global.getFreshSunoToken();
-  if (tok && !warmEngineBootstrapped && typeof global.initWarmSunoEngine === 'function') {
-    warmEngineBootstrapped = true;
-    setTimeout(() => {
-      global.initWarmSunoEngine().catch(() => {});
-    }, 1000);
-  }
+  // Lightweight cookie/HTTP check only — Suno warm engine boots on-demand when user opens Suno Studio
+  await global.getFreshSunoToken({ allowWakeWarmEngine: false });
 }
 
 app.on('before-quit', () => {
@@ -964,7 +1029,6 @@ app.on('before-quit', () => {
 app.whenReady().then(() => {
   logCrash('app.whenReady() event fired! Starting checkSunoSessionCookies & createMainWindow...');
   setTimeout(checkSunoSessionCookies, 2000);
-  setInterval(checkSunoSessionCookies, 10000);
 
   try {
     if (session && session.defaultSession) {

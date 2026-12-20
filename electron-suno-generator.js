@@ -9,6 +9,34 @@ let isGeneratingBusy = false;
 let userCancelledCurrentRun = false;
 let isChallengeResolved = false;
 let networkObserverAttached = false;
+let warmEngineIdleTimer = null;
+const DEFAULT_WARM_ENGINE_IDLE_MS = 4 * 60 * 1000;
+
+function clearWarmEngineIdleTimer() {
+  if (warmEngineIdleTimer) {
+    clearTimeout(warmEngineIdleTimer);
+    warmEngineIdleTimer = null;
+  }
+}
+
+function scheduleWarmSunoIdleDestroy(delayMs = DEFAULT_WARM_ENGINE_IDLE_MS) {
+  clearWarmEngineIdleTimer();
+  if (!sunoEngineWin || sunoEngineWin.isDestroyed()) return;
+  const safeDelay = Math.max(15000, Number(delayMs) || DEFAULT_WARM_ENGINE_IDLE_MS);
+  warmEngineIdleTimer = setTimeout(() => {
+    warmEngineIdleTimer = null;
+    if (!sunoEngineWin || sunoEngineWin.isDestroyed()) return;
+    if (isGeneratingBusy || sunoEngineWin.isVisible()) {
+      scheduleWarmSunoIdleDestroy(safeDelay);
+      return;
+    }
+    console.log('[Suno Warm Engine] Idle timeout reached — destroying background window to free RAM.');
+    destroyWarmSunoEngine();
+  }, safeDelay);
+  if (typeof warmEngineIdleTimer.unref === 'function') {
+    warmEngineIdleTimer.unref();
+  }
+}
 
 const genNetworkState = {
   active: false,
@@ -277,6 +305,7 @@ async function readLiveSessionJwt(sunoSession) {
 global.getWarmEngineSessionToken = async () => {
   try {
     if (sunoEngineWin && !sunoEngineWin.isDestroyed()) {
+      scheduleWarmSunoIdleDestroy();
       const curUrl = sunoEngineWin.webContents.getURL() || '';
       if (curUrl.includes('suno.com') && !curUrl.includes('/sign-in') && !curUrl.includes('/login')) {
         const liveTok = await sunoEngineWin.webContents.executeJavaScript(`
@@ -318,6 +347,7 @@ global.fetchSunoClipsByIds = async (ids) => {
 
     // 1. Fast same-origin fetch via warm engine if ready (uses live Clerk browser cookies automatically!)
     if (sunoEngineWin && !sunoEngineWin.isDestroyed()) {
+      scheduleWarmSunoIdleDestroy();
       const curUrl = sunoEngineWin.webContents.getURL() || '';
       if (curUrl.includes('suno.com') && !curUrl.includes('/sign-in') && !curUrl.includes('/login')) {
         try {
@@ -737,6 +767,7 @@ async function initWarmSunoEngine({ forceReload = false } = {}) {
     if (currentUrl.includes('suno.com/create') && !currentUrl.includes('/sign-in') && !currentUrl.includes('/login')) {
       const mounted = await isSunoCreateWorkspaceReady(sunoEngineWin);
       if (mounted) {
+        scheduleWarmSunoIdleDestroy();
         return sunoEngineWin;
       }
     }
@@ -834,6 +865,7 @@ async function initWarmSunoEngine({ forceReload = false } = {}) {
         await new Promise(r => setTimeout(r, 350));
       }
 
+      scheduleWarmSunoIdleDestroy();
       return sunoEngineWin;
     } finally {
       engineInitPromise = null;
@@ -847,6 +879,7 @@ async function initWarmSunoEngine({ forceReload = false } = {}) {
  * Destroy the singleton warm engine cleanly on app quit or account disconnect
  */
 function destroyWarmSunoEngine() {
+  clearWarmEngineIdleTimer();
   isDestroyingEngine = true;
   engineInitPromise = null;
   try {
@@ -1680,17 +1713,20 @@ async function generateWithSunoBrowser({
     genNetworkState.active = false;
     isGeneratingBusy = false;
     hideEngineWindow();
+    scheduleWarmSunoIdleDestroy();
   }
 }
 
 global.generateWithSunoBrowser = generateWithSunoBrowser;
 global.initWarmSunoEngine = initWarmSunoEngine;
 global.destroyWarmSunoEngine = destroyWarmSunoEngine;
+global.scheduleWarmSunoIdleDestroy = scheduleWarmSunoIdleDestroy;
 
 module.exports = {
   generateWithSunoBrowser,
   initWarmSunoEngine,
   destroyWarmSunoEngine,
+  scheduleWarmSunoIdleDestroy,
   isPromptInstruction,
   isGenuineCustomLyrics,
   fetchSunoClipsByIds: global.fetchSunoClipsByIds

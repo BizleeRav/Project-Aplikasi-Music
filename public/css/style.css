@@ -13184,7 +13184,6 @@ body.music-playing .cinema-turntable-arm {
   font-weight: 900;
   letter-spacing: -0.03em;
   line-height: 1.1;
-  will-change: transform, opacity;
 }
 
 .fe-prev,
@@ -14644,7 +14643,6 @@ body.electron-maximized .win-ctrl-max .icon-win-restore {
 
 .amb-word {
   display: inline-block;
-  will-change: transform, color;
   backface-visibility: hidden;
 }
 
@@ -14908,4 +14906,14 @@ body.electron-maximized .win-ctrl-max .icon-win-restore {
   .cinema-ambient-stage {
     display: none !important;
   }
+}
+
+/* RAM/GPU Savings when desktop window is minimized/hidden */
+body.app-background-paused *,
+body.app-background-paused *::before,
+body.app-background-paused *::after {
+  animation-play-state: paused !important;
+}
+body.app-background-paused .aura-ambient-orb {
+  will-change: auto !important;
 }

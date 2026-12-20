@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
@@ -35,5 +35,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   sendDynamicIslandControl: (action, value) => ipcRenderer.send('dynamic-island-control-from-ui', { action, value }),
   setDynamicIslandIgnoreMouse: (ignore) => ipcRenderer.send('dynamic-island-ignore-mouse', Boolean(ignore)),
-  requestDynamicIslandState: () => ipcRenderer.send('dynamic-island-request-state')
+  requestDynamicIslandState: () => ipcRenderer.send('dynamic-island-request-state'),
+  // RAM efficiency & on-demand Suno Studio warm engine IPC
+  notifySunoStudioActive: () => ipcRenderer.send('suno-studio-active'),
+  notifySunoStudioInactive: () => ipcRenderer.send('suno-studio-inactive'),
+  onWindowBackgroundChange: (callback) => {
+    ipcRenderer.on('app-window-background', (_event, isBg) => callback(Boolean(isBg)));
+  },
+  clearRendererMemoryCache: () => {
+    try { webFrame.clearCache(); } catch (_) {}
+  }
 });

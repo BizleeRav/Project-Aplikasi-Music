@@ -1038,19 +1038,26 @@ class AudioEngine {
         cancelAnimationFrame(this.animationFrameId);
         this.animationFrameId = null;
       }
-    } else if ((this.canvas || this.cinemaCanvas) && !this.animationFrameId) {
-      this.startVisualizerLoop();
+      if (this.orbitRadarRafId) {
+        cancelAnimationFrame(this.orbitRadarRafId);
+        this.orbitRadarRafId = null;
+      }
+    } else {
+      if ((this.canvas || this.cinemaCanvas) && !this.animationFrameId) {
+        this.startVisualizerLoop();
+      }
+      this.syncOrbitRadarLoop();
     }
   }
 
   startVisualizerLoop() {
-    if (this._isBackgroundPaused) return;
+    if (this._isBackgroundPaused || (typeof document !== 'undefined' && document.hidden)) return;
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);
     }
 
     const render = () => {
-      if (this._isBackgroundPaused) {
+      if (this._isBackgroundPaused || (typeof document !== 'undefined' && document.hidden)) {
         this.animationFrameId = null;
         return;
       }
@@ -2235,7 +2242,7 @@ class AudioEngine {
   }
 
   syncOrbitRadarLoop() {
-    if (this.isMobile || typeof document === 'undefined') {
+    if (this.isMobile || typeof document === 'undefined' || this._isBackgroundPaused || document.hidden) {
       if (this.orbitRadarRafId) {
         cancelAnimationFrame(this.orbitRadarRafId);
         this.orbitRadarRafId = null;
@@ -2267,9 +2274,9 @@ class AudioEngine {
         this.isOrbitPaneVisible(eqDrawer) ||
         this.isOrbitPaneVisible(cinemaDrawer)
       );
-      if (this.isMobile || this.orbitMode === 'off' || !visibleNow) {
+      if (this.isMobile || this._isBackgroundPaused || document.hidden || this.orbitMode === 'off' || !visibleNow) {
         this.orbitRadarRafId = null;
-        if (visibleNow) this.drawOrbitRadar();
+        if (visibleNow && !this._isBackgroundPaused && !document.hidden) this.drawOrbitRadar();
         return;
       }
       this.drawOrbitRadar();

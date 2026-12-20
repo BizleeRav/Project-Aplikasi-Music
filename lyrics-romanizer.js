@@ -383,13 +383,47 @@ const ZH_DI_NOUNS = [
 // =============================================================================
 class LyricsRomanizer {
   constructor() {
-    this.kuroshiro = new Kuroshiro();
+    this.kuroshiro = null;
+    this.isJpReady = false;
+    this.jpInitPromise = null;
+    this._jpIdleTimer = null;
+    this._jpIdleTimeoutMs = 5 * 60 * 1000;
+    this._activeJpOps = 0;
+  }
+
+  touchJapanese() {
+    if (this._jpIdleTimer) {
+      clearTimeout(this._jpIdleTimer);
+      this._jpIdleTimer = null;
+    }
+    if (!this.isJpReady && !this.kuroshiro) return;
+    this._jpIdleTimer = setTimeout(() => {
+      if (this._activeJpOps > 0) {
+        this.touchJapanese();
+        return;
+      }
+      this.unloadJapanese();
+    }, this._jpIdleTimeoutMs);
+    if (typeof this._jpIdleTimer.unref === 'function') {
+      this._jpIdleTimer.unref();
+    }
+  }
+
+  unloadJapanese() {
+    if (this._jpIdleTimer) {
+      clearTimeout(this._jpIdleTimer);
+      this._jpIdleTimer = null;
+    }
+    this.kuroshiro = null;
     this.isJpReady = false;
     this.jpInitPromise = null;
   }
 
   async initJapanese() {
-    if (this.isJpReady) return;
+    if (this.isJpReady && this.kuroshiro) {
+      this.touchJapanese();
+      return;
+    }
     if (this.jpInitPromise) return this.jpInitPromise;
 
     this.jpInitPromise = (async () => {
@@ -408,9 +442,13 @@ class LyricsRomanizer {
           }
         }
 
-        await this.kuroshiro.init(new KuromojiAnalyzer(dictPath ? { dictPath } : undefined));
+        const instance = new Kuroshiro();
+        await instance.init(new KuromojiAnalyzer(dictPath ? { dictPath } : undefined));
+        this.kuroshiro = instance;
         this.isJpReady = true;
+        this.touchJapanese();
       } catch (err) {
+        this.jpInitPromise = null;
         console.warn('Kuroshiro initialization warning:', err.message);
       }
     })();
@@ -451,58 +489,64 @@ class LyricsRomanizer {
 
       // 2. Japanese
       if (lang === 'ja' || /[\u3040-\u309F\u30A0-\u30FF]/.test(cleanText)) {
-        await this.initJapanese();
-        if (this.isJpReady) {
-          let preProcessed = cleanText;
-          for (const r of JP_PRE_OVERRIDES) {
-            preProcessed = preProcessed.replace(r.match, r.rep);
+        this._activeJpOps++;
+        try {
+          await this.initJapanese();
+          if (this.isJpReady && this.kuroshiro) {
+            let preProcessed = cleanText;
+            for (const r of JP_PRE_OVERRIDES) {
+              preProcessed = preProcessed.replace(r.match, r.rep);
+            }
+
+            let res = await this.kuroshiro.convert(preProcessed, {
+              to: 'romaji',
+              mode: 'spaced',
+              romajiSystem: 'hepburn'
+            });
+
+            // Convert Hepburn macrons into natural singable kana spelling
+            res = res
+              .replace(/ō/g, 'ou')
+              .replace(/ū/g, 'uu')
+              .replace(/ē/g, 'ee')
+              .replace(/ā/g, 'aa')
+              .replace(/ī/g, 'ii')
+              .replace(/Ō/g, 'Ou')
+              .replace(/Ū/g, 'Uu')
+              .replace(/Ē/g, 'Ee')
+              .replace(/Ā/g, 'Aa')
+              .replace(/Ī/g, 'Ii');
+
+            // Contract split auxiliary verbs (te-form, past tense, negative, etc.)
+            res = res
+              .replace(/\b(\w+)\s+(te|ta|de|da|ba)\b/gi, '$1$2')
+              .replace(/\b(\w+)\s+(nai|nakatta)\b/gi, '$1$2')
+              .replace(/\bdatsuta\b/gi, 'datta')
+              .replace(/\bdatsute\b/gi, 'datte')
+              .replace(/\bkatsuta\b/gi, 'katta')
+              .replace(/\bmatsuta\b/gi, 'matta')
+              .replace(/\bdatsu\s+ta\b/gi, 'datta')
+              .replace(/\bdatsu\s+te\b/gi, 'datte')
+              .replace(/\bkatsu\s+ta\b/gi, 'katta')
+              .replace(/\bmatsu\s+ta\b/gi, 'matta');
+
+            // Spacing and punctuation cleanup
+            res = res
+              .replace(/\s+([,.\?!~」』\)\'\"])/g, '$1')
+              .replace(/([「『\(\'\"])\s+/g, '$1')
+              .replace(/"([^"]+)"(\w+)/g, '"$1" $2')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            return res;
           }
 
-          let res = await this.kuroshiro.convert(preProcessed, {
-            to: 'romaji',
-            mode: 'spaced',
-            romajiSystem: 'hepburn'
-          });
-
-          // Convert Hepburn macrons into natural singable kana spelling
-          res = res
-            .replace(/ō/g, 'ou')
-            .replace(/ū/g, 'uu')
-            .replace(/ē/g, 'ee')
-            .replace(/ā/g, 'aa')
-            .replace(/ī/g, 'ii')
-            .replace(/Ō/g, 'Ou')
-            .replace(/Ū/g, 'Uu')
-            .replace(/Ē/g, 'Ee')
-            .replace(/Ā/g, 'Aa')
-            .replace(/Ī/g, 'Ii');
-
-          // Contract split auxiliary verbs (te-form, past tense, negative, etc.)
-          res = res
-            .replace(/\b(\w+)\s+(te|ta|de|da|ba)\b/gi, '$1$2')
-            .replace(/\b(\w+)\s+(nai|nakatta)\b/gi, '$1$2')
-            .replace(/\bdatsuta\b/gi, 'datta')
-            .replace(/\bdatsute\b/gi, 'datte')
-            .replace(/\bkatsuta\b/gi, 'katta')
-            .replace(/\bmatsuta\b/gi, 'matta')
-            .replace(/\bdatsu\s+ta\b/gi, 'datta')
-            .replace(/\bdatsu\s+te\b/gi, 'datte')
-            .replace(/\bkatsu\s+ta\b/gi, 'katta')
-            .replace(/\bmatsu\s+ta\b/gi, 'matta');
-
-          // Spacing and punctuation cleanup
-          res = res
-            .replace(/\s+([,.\?!~」』\)\'\"])/g, '$1')
-            .replace(/([「『\(\'\"])\s+/g, '$1')
-            .replace(/"([^"]+)"(\w+)/g, '"$1" $2')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          return res;
+          // Safe fallback for kana if Kuromoji dict is not loaded
+          return wanakana.toRomaji(cleanText);
+        } finally {
+          this._activeJpOps = Math.max(0, this._activeJpOps - 1);
+          if (this.isJpReady) this.touchJapanese();
         }
-
-        // Safe fallback for kana if Kuromoji dict is not loaded
-        return wanakana.toRomaji(cleanText);
       }
 
       // 3. Chinese (Strictly excluded if line was detected as Japanese or contains Kana)
@@ -634,15 +678,16 @@ class LyricsRomanizer {
 
   async alignJapaneseWords(lineText, words, lineRomaji = '') {
     if (!words || words.length === 0) return words;
-    await this.initJapanese();
-    if (!this.isJpReady) {
-      return words.map(w => ({
-        ...w,
-        romaji: wanakana.toRomaji(w.text) || w.text
-      }));
-    }
-
+    this._activeJpOps++;
     try {
+      await this.initJapanese();
+      if (!this.isJpReady || !this.kuroshiro) {
+        return words.map(w => ({
+          ...w,
+          romaji: wanakana.toRomaji(w.text) || w.text
+        }));
+      }
+
       // 1. Run furigana on the original lineText without mutating Kanji
       const html = await this.kuroshiro.convert(lineText || '', { to: 'hiragana', mode: 'furigana' });
       const furiganaTokens = [];
@@ -796,6 +841,9 @@ class LyricsRomanizer {
     } catch (e) {
       console.warn('alignJapaneseWords error:', e.message);
       return words;
+    } finally {
+      this._activeJpOps = Math.max(0, this._activeJpOps - 1);
+      if (this.isJpReady) this.touchJapanese();
     }
   }
 

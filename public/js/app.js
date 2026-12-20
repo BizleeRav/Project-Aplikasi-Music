@@ -5243,7 +5243,15 @@ class App {
   }
 
   switchTab(tabName) {
+    const prevTab = this.activeTab;
     this.activeTab = tabName;
+    if (window.electronAPI) {
+      if (tabName === 'suno' && typeof window.electronAPI.notifySunoStudioActive === 'function') {
+        window.electronAPI.notifySunoStudioActive();
+      } else if (prevTab === 'suno' && tabName !== 'suno' && typeof window.electronAPI.notifySunoStudioInactive === 'function') {
+        window.electronAPI.notifySunoStudioInactive();
+      }
+    }
     if (this.cinemaModal && !this.cinemaModal.classList.contains('active')) {
       document.body.classList.remove('cinema-mode-active');
     }
@@ -9728,11 +9736,21 @@ class App {
     if (this._isAppInBackground === bg) return;
     this._isAppInBackground = bg;
 
+    if (document.body) {
+      document.body.classList.toggle('app-background-paused', bg);
+    }
     if (window.audioEngine && typeof window.audioEngine.setPausedForBackground === 'function') {
       window.audioEngine.setPausedForBackground(bg);
     }
     if (bg) {
       this.stopLyricsSyncLoop();
+      if (window.electronAPI && typeof window.electronAPI.clearRendererMemoryCache === 'function') {
+        const now = Date.now();
+        if (!this._lastRendererMemTrimAt || (now - this._lastRendererMemTrimAt) > 30000) {
+          this._lastRendererMemTrimAt = now;
+          window.electronAPI.clearRendererMemoryCache();
+        }
+      }
     } else if (this.isPlaying) {
       this.startLyricsSyncLoop();
       if (this.currentLyricsData && this.currentLyricsData.length > 0) {
@@ -10081,6 +10099,9 @@ class App {
 
       const sb = mediaSource.addSourceBuffer(contentType);
       const capturedChunks = [];
+      abortCtrl.signal.addEventListener('abort', () => {
+        capturedChunks.length = 0;
+      }, { once: true });
       let playStarted = false;
 
       const appendChunk = (chunk) => new Promise((resolve, reject) => {
@@ -10211,6 +10232,7 @@ class App {
 
         if (capturedChunks.length > 0 && window.audioCache) {
           const fullBlob = new Blob(capturedChunks, { type: contentType });
+          capturedChunks.length = 0;
           if (fullBlob.size > 10000) {
             this._isPlayingFromCache = true;
             this.currentTrack._cacheTriggered = true;
@@ -10219,6 +10241,8 @@ class App {
               artist: track.artist
             }).catch(() => {});
           }
+        } else {
+          capturedChunks.length = 0;
         }
       };
 
@@ -10264,6 +10288,7 @@ class App {
               await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
               continue;
             }
+            capturedChunks.length = 0;
             fallbackStandardAudio(this.nativeAudio.currentTime || 0);
             return;
           }
@@ -10282,6 +10307,7 @@ class App {
               await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
               continue;
             }
+            capturedChunks.length = 0;
             fallbackStandardAudio(this.nativeAudio.currentTime || 0);
             return;
           }
@@ -10292,6 +10318,7 @@ class App {
 
           if (nextResp.status !== 206 || !nextResp.body || (nextTotal > 0 && nextTotal !== totalBytes)) {
             try { nextResp.body?.cancel(); } catch (_) {}
+            capturedChunks.length = 0;
             fallbackStandardAudio(this.nativeAudio.currentTime || 0);
             return;
           }
@@ -10309,6 +10336,7 @@ class App {
               await waitWithAbort(SLICE_BACKOFFS[sliceRetryCount - 1] || 5000);
               continue;
             }
+            capturedChunks.length = 0;
             fallbackStandardAudio(this.nativeAudio.currentTime || 0);
             return;
           }
@@ -10334,6 +10362,7 @@ class App {
       const fullRes = await readBodyIntoSourceBuffer(resp.body);
       if (fullRes.aborted) return;
       if (fullRes.error) {
+        capturedChunks.length = 0;
         fallbackStandardAudio(this.nativeAudio.currentTime || 0);
         return;
       }
@@ -11034,36 +11063,6 @@ class App {
 
       if (data.success && data.playlist) {
         this.playlists.unshift(data.playlist);
-        this.savePlaylists();
-        const isEn = this.userProfile?.lang === 'en';
-        this.showToast(isEn ? `Playlist "${name}" created successfully! 📁` : `Playlist "${name}" berhasil dibuat! 📁`, 'success');
-
-        document.getElementById('modal-create-playlist').classList.remove('active');
-        document.getElementById('input-playlist-name').value = '';
-        this.renderPlaylists();
-      }
-    } catch (err) {
-      const isEn = this.userProfile?.lang === 'en';
-      alert(isEn ? 'Failed to create playlist' : 'Gagal membuat playlist');
-    }
-  }
-
-  async deletePlaylist(playlistId) {
-    const isEn = this.userProfile?.lang === 'en';
-    if (!confirm(isEn ? 'Are you sure you want to delete this playlist?' : 'Apakah Anda yakin ingin menghapus playlist ini?')) return;
-    try {
-      await fetch(`/api/playlists/${playlistId}`, { method: 'DELETE' });
-      this.playlists = this.playlists.filter(p => p.id !== playlistId);
-      this.savePlaylists();
-      this.showToast(isEn ? 'Playlist deleted successfully' : 'Playlist berhasil dihapus', 'info');
-      this.closePlaylistDetail();
-      this.renderPlaylists();
-    } catch (err) {
-      console.error(err);
-    }
-  }
-
-  async removeTrackFromPlaylist(playlistId, trackId) {
     const isEn = this.userProfile?.lang === 'en';
     try {
       const res = await fetch(`/api/playlists/${playlistId}/tracks/${trackId}`, { method: 'DELETE' });
@@ -12150,6 +12149,13 @@ function initElectronWindowControls() {
   }
   if (typeof window.electronAPI.onWindowMaximizedChange === 'function') {
     window.electronAPI.onWindowMaximizedChange(applyMaximizedState);
+  }
+  if (typeof window.electronAPI.onWindowBackgroundChange === 'function') {
+    window.electronAPI.onWindowBackgroundChange((isBg) => {
+      if (window.app && typeof window.app.setAppBackgroundState === 'function') {
+        window.app.setAppBackgroundState(isBg);
+      }
+    });
   }
 
   // Desktop Dynamic Island Overlay toggle & remote playback controls

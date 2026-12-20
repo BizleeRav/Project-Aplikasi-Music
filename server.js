@@ -12,13 +12,10 @@ const playlistDb = require('./playlist-db');
 const userDb = require('./user-db');
 const homeData = require('./home-data');
 const wanakana = require('wanakana');
-let lyricsRomanizer = require('./lyrics-romanizer');
+let lyricsRomanizer = null;
 function getLyricsRomanizer() {
-  try {
-    delete require.cache[require.resolve('./lyrics-romanizer')];
+  if (!lyricsRomanizer) {
     lyricsRomanizer = require('./lyrics-romanizer');
-  } catch (e) {
-    // Keep existing instance if cache busting fails
   }
   return lyricsRomanizer;
 }
@@ -48,6 +45,16 @@ async function getYtdl() {
   }
   return { ytdl: ytdlInstance, chooseFormat: chooseFormatFn };
 }
+function setBoundedCache(map, key, value, maxSize) {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxSize) {
+    map.delete(map.keys().next().value);
+  }
+}
+
 const streamUrlCache = new Map(); // videoId -> { url, mimeType, contentLength, expiresAt }
 
 const app = express();
@@ -719,7 +726,7 @@ async function resolveStudioTrack(videoId, title, artist, expectedDuration = 0) 
           duration: match.duration?.text || '0:00',
           seconds: match.duration?.seconds || 0
         };
-        if (videoId) studioTrackCache.set(videoId, result);
+        if (videoId) setBoundedCache(studioTrackCache, videoId, result, 250);
         return result;
       }
     }
@@ -2096,7 +2103,11 @@ app.get('/api/stream-audio', async (req, res) => {
         contentLength: Number(format.contentLength) || 0,
         expiresAt: Date.now() + 3 * 3600 * 1000 // 3 hours cache
       };
-      streamUrlCache.set(videoId, cached);
+      const nowMs = Date.now();
+      for (const [k, v] of streamUrlCache.entries()) {
+        if (!v || nowMs > v.expiresAt) streamUrlCache.delete(k);
+      }
+      setBoundedCache(streamUrlCache, videoId, cached, 100);
     }
 
     const rangeHeader = req.headers.range;
@@ -2726,7 +2737,7 @@ app.post('/api/user/taste', (req, res) => {
 // 8. REAL-TIME SYNCHRONIZED LYRICS API (LRCLIB Proxy with In-Memory Caching)
 // ==========================================
 const lyricsCache = new Map();
-const MAX_LYRICS_CACHE = 500;
+const MAX_LYRICS_CACHE = 200;
 
 function stripTagsAndParens(text) {
   let res = '';
@@ -2891,7 +2902,7 @@ async function resolveDynamicAudioSegments(videoId, videoDuration = 0) {
   };
 
   sponsorBlockCache.set(videoId, result);
-  if (sponsorBlockCache.size > 1000) {
+  if (sponsorBlockCache.size > 400) {
     sponsorBlockCache.delete(sponsorBlockCache.keys().next().value);
   }
   return result;
@@ -2953,7 +2964,7 @@ async function resolveCanonicalTrackMetadata(videoId, rawTitle, rawArtist) {
               artist: cleanArtist,
               duration
             });
-            if (ytMetadataCache.size > 1000) {
+            if (ytMetadataCache.size > 400) {
               ytMetadataCache.delete(ytMetadataCache.keys().next().value);
             }
           }
