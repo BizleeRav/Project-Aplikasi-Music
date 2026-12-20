@@ -11063,6 +11063,36 @@ class App {
 
       if (data.success && data.playlist) {
         this.playlists.unshift(data.playlist);
+        this.savePlaylists();
+        const isEn = this.userProfile?.lang === 'en';
+        this.showToast(isEn ? `Playlist "${name}" created successfully! 📁` : `Playlist "${name}" berhasil dibuat! 📁`, 'success');
+
+        document.getElementById('modal-create-playlist').classList.remove('active');
+        document.getElementById('input-playlist-name').value = '';
+        this.renderPlaylists();
+      }
+    } catch (err) {
+      const isEn = this.userProfile?.lang === 'en';
+      alert(isEn ? 'Failed to create playlist' : 'Gagal membuat playlist');
+    }
+  }
+
+  async deletePlaylist(playlistId) {
+    const isEn = this.userProfile?.lang === 'en';
+    if (!confirm(isEn ? 'Are you sure you want to delete this playlist?' : 'Apakah Anda yakin ingin menghapus playlist ini?')) return;
+    try {
+      await fetch(`/api/playlists/${playlistId}`, { method: 'DELETE' });
+      this.playlists = this.playlists.filter(p => p.id !== playlistId);
+      this.savePlaylists();
+      this.showToast(isEn ? 'Playlist deleted successfully' : 'Playlist berhasil dihapus', 'info');
+      this.closePlaylistDetail();
+      this.renderPlaylists();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  async removeTrackFromPlaylist(playlistId, trackId) {
     const isEn = this.userProfile?.lang === 'en';
     try {
       const res = await fetch(`/api/playlists/${playlistId}/tracks/${trackId}`, { method: 'DELETE' });
