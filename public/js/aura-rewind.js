@@ -229,6 +229,10 @@
       this._bgmPlaying = false;
       this._bgmLoading = false;
       this._bgmWasMainPlaying = false;
+      this._bgmMode = 'none';
+      this._bgmTrackId = null;
+      this._bgmTimeout = null;
+      this._bgmRequestSeq = 0;
       this._slideTimer = null;
       this._timerStartedAt = 0;
       this._timerRemaining = SLIDE_DURATION_MS;
@@ -1545,6 +1549,7 @@
                 <span class="rewind-chip">🔁 ${formatNumber(top.plays)}× ${en ? 'plays' : 'diputar'}</span>
                 <span class="rewind-chip">⏱ ${formatNumber(topMins)} ${en ? 'min' : 'menit'}</span>
               </div>
+              <button type="button" class="rewind-play-track-btn rewind-play-top1-btn" data-rewind-play-id="${escHtml(top.id)}" onclick="window.auraRewind.playPreviewTrack('${escHtml(top.id)}', event)">▶ ${en ? 'Play #1 Song' : 'Putar Lagu #1'}</button>
             </div>
           </div>
         `;
@@ -1578,6 +1583,7 @@
                       <div class="rewind-row-bar-track"><div class="rewind-row-bar-fill" style="width:${pct}%"></div></div>
                     </div>
                     <div class="rewind-row-plays">${formatNumber(t.plays)}×</div>
+                    <button type="button" class="rewind-row-play-btn" data-rewind-play-id="${escHtml(t.id)}" aria-label="${en ? 'Play preview' : 'Putar lagu'}" onclick="window.auraRewind.playPreviewTrack('${escHtml(t.id)}', event)">▶</button>
                   </div>
                 `;
               }).join('')}
@@ -1723,6 +1729,7 @@
       }
 
       body.innerHTML = html;
+      this._syncTrackPlayButtons();
 
       if (idx === 1) {
         this._animateCounter(body.querySelector('#rewind-minutes-counter'), data.totalMinutes);
@@ -1743,8 +1750,24 @@
     }
 
     // ==========================================
-    // DATA-SAVER BGM PLAYER (Isolated Audio El)
+    // DATA-SAVER BGM PLAYER (Isolated Audio + YT Fallback)
     // ==========================================
+    _buildStreamUrl(track) {
+      if (!track || !track.id) return '';
+      if (track.type === 'suno' || track.type === 'local') {
+        const raw = track.audio_url || `https://d2lwuy8qc234o3.cloudfront.net/1/clip/${encodeURIComponent(track.id)}.m4a`;
+        return `/api/proxy-audio?id=${encodeURIComponent(track.id)}&url=${encodeURIComponent(raw)}`;
+      }
+      return `/api/stream-audio?id=${encodeURIComponent(track.id)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`;
+    }
+
+    _clearBgmTimeout() {
+      if (this._bgmTimeout) {
+        clearTimeout(this._bgmTimeout);
+        this._bgmTimeout = null;
+      }
+    }
+
     async _prepareBgmForTopTrack() {
       this._stopBgm();
       this._bgmIsCached = false;
@@ -1752,14 +1775,17 @@
       const top = this._currentData && this._currentData.topTracks && this._currentData.topTracks[0];
       if (!top || !top.id) return;
 
+      const seq = ++this._bgmRequestSeq;
       // Check IndexedDB cache first -> 0 KB mobile data!
       try {
         if (window.audioCache && typeof window.audioCache.getAudioBlob === 'function') {
           const blob = await window.audioCache.getAudioBlob(top.id);
-          if (blob && this._overlayEl && this._currentData && this._currentData.topTracks[0]?.id === top.id) {
+          if (seq !== this._bgmRequestSeq || !this._overlayEl) return;
+          if (blob && this._currentData && this._currentData.topTracks[0]?.id === top.id) {
             this._bgmIsCached = true;
+            this._bgmTrackId = top.id;
             this._bgmBlobUrl = URL.createObjectURL(blob);
-            this._startBgmAudio(this._bgmBlobUrl);
+            this._startBgmAudio(this._bgmBlobUrl, top, seq, true);
             return;
           }
         }
@@ -1771,69 +1797,261 @@
       try {
         if (this.app && typeof this.app.isPlayingState === 'function' && this.app.isPlayingState()) {
           this._bgmWasMainPlaying = true;
-          if (typeof this.app.togglePlayPause === 'function') this.app.togglePlayPause();
+          if (typeof this.app.togglePlay === 'function') {
+            this.app.togglePlay();
+          } else {
+            if (this.app.nativeAudio) this.app.nativeAudio.pause();
+            if (window.ytPlayer && typeof window.ytPlayer.pause === 'function') window.ytPlayer.pause();
+          }
         }
       } catch (e) {}
     }
 
-    _startBgmAudio(src) {
-      if (!this._overlayEl || !src) return;
-      this._pauseMainAppIfPlaying();
-      if (!this._bgmAudio) {
-        this._bgmAudio = new Audio();
-        this._bgmAudio.loop = true;
-        this._bgmAudio.volume = 0.55;
-      }
-      this._bgmAudio.src = src;
-      this._bgmAudio.play().then(() => {
-        this._bgmPlaying = true;
-        this._bgmLoading = false;
-        this._updateBgmButton();
-      }).catch(() => {
+    _fallbackBgmToYouTube(track, seq) {
+      if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+      this._clearBgmTimeout();
+      if (!this._overlayEl || !track || !track.id) return;
+      if (track.type === 'suno' || track.type === 'local') {
         this._bgmPlaying = false;
         this._bgmLoading = false;
+        this._bgmMode = 'none';
         this._updateBgmButton();
-      });
+        this._syncTrackPlayButtons();
+        return;
+      }
+      if (!window.ytPlayer || typeof window.ytPlayer.loadAndPlay !== 'function') {
+        this._bgmPlaying = false;
+        this._bgmLoading = false;
+        this._bgmMode = 'none';
+        this._updateBgmButton();
+        this._syncTrackPlayButtons();
+        return;
+      }
+
+      if (this._bgmAudio) {
+        try {
+          this._bgmAudio.onplaying = null;
+          this._bgmAudio.onerror = null;
+          this._bgmAudio.pause();
+          this._bgmAudio.removeAttribute('src');
+        } catch (e) {}
+      }
+
+      this._bgmMode = 'yt';
+      this._bgmTrackId = track.id;
+      this._bgmPlaying = true;
+      this._bgmLoading = false;
+      this._updateBgmButton();
+      this._syncTrackPlayButtons();
+      try {
+        window.ytPlayer.loadAndPlay(track, undefined, 0);
+      } catch (e) {
+        this._bgmPlaying = false;
+        this._bgmMode = 'none';
+        this._updateBgmButton();
+        this._syncTrackPlayButtons();
+      }
+    }
+
+    _startBgmAudio(src, track, seq, isCachedBlob = false) {
+      if (!this._overlayEl || !src) return;
+      if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+      this._clearBgmTimeout();
+      this._pauseMainAppIfPlaying();
+
+      if (this._bgmMode === 'yt' && window.ytPlayer && typeof window.ytPlayer.stop === 'function') {
+        try { window.ytPlayer.stop(); } catch (e) {}
+      }
+
+      if (!this._bgmAudio) {
+        this._bgmAudio = new Audio();
+      }
+      const audio = this._bgmAudio;
+      audio.playsInline = true;
+      audio.preload = 'auto';
+      audio.loop = true;
+      audio.volume = 0.6;
+      this._bgmMode = 'native';
+      this._bgmTrackId = track ? track.id : this._bgmTrackId;
+      this._bgmIsCached = Boolean(isCachedBlob);
+
+      let triedSunoDirect = false;
+      audio.onplaying = () => {
+        if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+        this._clearBgmTimeout();
+        this._bgmPlaying = true;
+        this._bgmLoading = false;
+        this._bgmMode = 'native';
+        this._updateBgmButton();
+        this._syncTrackPlayButtons();
+      };
+      audio.onerror = () => {
+        if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+        this._clearBgmTimeout();
+        if (track && (track.type === 'suno' || track.type === 'local') && track.audio_url && !triedSunoDirect && audio.src !== track.audio_url) {
+          triedSunoDirect = true;
+          audio.src = track.audio_url;
+          audio.play().catch(() => this._fallbackBgmToYouTube(track, seq));
+          return;
+        }
+        if (!isCachedBlob) {
+          this._fallbackBgmToYouTube(track, seq);
+        } else {
+          this._bgmPlaying = false;
+          this._bgmLoading = false;
+          this._bgmMode = 'none';
+          this._updateBgmButton();
+          this._syncTrackPlayButtons();
+        }
+      };
+
+      // Safety fallback timeout for serverless/mobile networks where /api/stream-audio hangs or is blocked
+      if (!isCachedBlob && track && track.type !== 'suno' && track.type !== 'local') {
+        this._bgmTimeout = setTimeout(() => {
+          if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+          if (!this._bgmPlaying && this._bgmMode === 'native') {
+            this._fallbackBgmToYouTube(track, seq);
+          }
+        }, 7000);
+      }
+
+      audio.src = src;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.then(() => {
+          if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+          this._clearBgmTimeout();
+          this._bgmPlaying = true;
+          this._bgmLoading = false;
+          this._bgmMode = 'native';
+          this._updateBgmButton();
+          this._syncTrackPlayButtons();
+        }).catch((err) => {
+          if (seq !== undefined && seq !== this._bgmRequestSeq) return;
+          // Autoplay policy block on mobile (NotAllowedError) -> leave ready for user tap
+          if (isCachedBlob && err && err.name === 'NotAllowedError') {
+            this._clearBgmTimeout();
+            this._bgmPlaying = false;
+            this._bgmLoading = false;
+            this._updateBgmButton();
+            this._syncTrackPlayButtons();
+            return;
+          }
+          if (!isCachedBlob) {
+            this._fallbackBgmToYouTube(track, seq);
+          } else {
+            this._clearBgmTimeout();
+            this._bgmPlaying = false;
+            this._bgmLoading = false;
+            this._updateBgmButton();
+            this._syncTrackPlayButtons();
+          }
+        });
+      }
+    }
+
+    async playPreviewTrack(trackId, event) {
+      if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+      }
+      const data = this._currentData;
+      if (!data || !Array.isArray(data.topTracks)) return;
+      const track = data.topTracks.find(t => String(t.id) === String(trackId));
+      if (!track || !track.id) return;
+
+      // Toggle off if tapping the currently playing track
+      if (this._bgmPlaying && String(this._bgmTrackId) === String(track.id)) {
+        this._stopBgm();
+        return;
+      }
+
+      this._pauseMainAppIfPlaying();
+      this._stopBgm();
+      const seq = ++this._bgmRequestSeq;
+      this._bgmTrackId = track.id;
+      this._bgmLoading = true;
+      this._bgmIsCached = false;
+      this._updateBgmButton();
+      this._syncTrackPlayButtons();
+
+      // Synchronously create Audio object inside tap gesture to preserve mobile playback permission
+      if (!this._bgmAudio) {
+        this._bgmAudio = new Audio();
+        this._bgmAudio.playsInline = true;
+      }
+
+      // Try IndexedDB cache first (0 KB mobile data)
+      try {
+        if (window.audioCache && typeof window.audioCache.getAudioBlob === 'function') {
+          const blob = await window.audioCache.getAudioBlob(track.id);
+          if (seq !== this._bgmRequestSeq || !this._overlayEl) return;
+          if (blob) {
+            this._bgmBlobUrl = URL.createObjectURL(blob);
+            this._startBgmAudio(this._bgmBlobUrl, track, seq, true);
+            return;
+          }
+        }
+      } catch (e) {}
+
+      if (seq !== this._bgmRequestSeq || !this._overlayEl) return;
+      const streamUrl = this._buildStreamUrl(track);
+      this._startBgmAudio(streamUrl, track, seq, false);
     }
 
     async toggleBgm() {
       if (this._bgmLoading) return;
-      if (this._bgmPlaying && this._bgmAudio) {
-        this._bgmAudio.pause();
+      if (this._bgmPlaying) {
+        if (this._bgmMode === 'yt' && window.ytPlayer && typeof window.ytPlayer.pause === 'function') {
+          try { window.ytPlayer.pause(); } catch (e) {}
+        } else if (this._bgmAudio) {
+          try { this._bgmAudio.pause(); } catch (e) {}
+        }
         this._bgmPlaying = false;
         this._updateBgmButton();
+        this._syncTrackPlayButtons();
         return;
       }
+
+      if (this._bgmMode === 'yt' && this._bgmTrackId && window.ytPlayer && typeof window.ytPlayer.play === 'function') {
+        this._pauseMainAppIfPlaying();
+        try { window.ytPlayer.play(); } catch (e) {}
+        this._bgmPlaying = true;
+        this._updateBgmButton();
+        this._syncTrackPlayButtons();
+        return;
+      }
+
       if (this._bgmAudio && this._bgmAudio.src) {
         this._pauseMainAppIfPlaying();
+        const curTrack = this._currentData?.topTracks?.find(t => String(t.id) === String(this._bgmTrackId)) || this._currentData?.topTracks?.[0];
+        const seq = ++this._bgmRequestSeq;
         this._bgmAudio.play().then(() => {
+          if (seq !== this._bgmRequestSeq) return;
           this._bgmPlaying = true;
           this._updateBgmButton();
-        }).catch(() => {});
+          this._syncTrackPlayButtons();
+        }).catch(() => {
+          if (curTrack) this._fallbackBgmToYouTube(curTrack, seq);
+        });
         return;
       }
+
       const top = this._currentData && this._currentData.topTracks && this._currentData.topTracks[0];
       if (!top || !top.id) return;
-
-      this._bgmLoading = true;
-      this._updateBgmButton();
-      try {
-        let src = null;
-        if (top.type === 'suno' && top.audio_url) {
-          src = top.audio_url;
-        } else {
-          src = `/api/stream/${encodeURIComponent(top.id)}`;
-        }
-        this._startBgmAudio(src);
-      } catch (e) {
-        this._bgmLoading = false;
-        this._updateBgmButton();
-      }
+      return this.playPreviewTrack(top.id);
     }
 
     _stopBgm() {
+      this._bgmRequestSeq += 1;
+      this._clearBgmTimeout();
+      if (this._bgmMode === 'yt' && window.ytPlayer && typeof window.ytPlayer.stop === 'function') {
+        try { window.ytPlayer.stop(); } catch (e) {}
+      }
       if (this._bgmAudio) {
         try {
+          this._bgmAudio.onplaying = null;
+          this._bgmAudio.onerror = null;
           this._bgmAudio.pause();
           this._bgmAudio.removeAttribute('src');
           this._bgmAudio.load();
@@ -1844,10 +2062,13 @@
         try { URL.revokeObjectURL(this._bgmBlobUrl); } catch (e) {}
         this._bgmBlobUrl = null;
       }
+      this._bgmMode = 'none';
+      this._bgmTrackId = null;
       this._bgmPlaying = false;
       this._bgmLoading = false;
       this._bgmWasMainPlaying = false;
       this._updateBgmButton();
+      this._syncTrackPlayButtons();
     }
 
     _updateBgmButton() {
@@ -1859,10 +2080,29 @@
       if (this._bgmLoading) {
         btn.textContent = en ? '⏳ Loading' : '⏳ Memuat';
       } else if (this._bgmPlaying) {
-        btn.textContent = this._bgmIsCached ? (en ? '🔊 #1 Cache' : '🔊 #1 Cache') : (en ? '🔊 Playing' : '🔊 Lagu #1');
+        btn.textContent = this._bgmIsCached ? '🔊 #1 Cache' : (en ? '🔊 Playing' : '🔊 Sedang Putar');
       } else {
-        btn.textContent = this._bgmIsCached ? (en ? '🔇 Play #1' : '🔇 Putar #1') : (en ? '🔇 Stream #1' : '🔇 Lagu #1');
+        btn.textContent = this._bgmIsCached ? (en ? '🔇 Play #1' : '🔇 Putar #1') : (en ? '🔇 Play #1' : '🔇 Lagu #1');
       }
+    }
+
+    _syncTrackPlayButtons() {
+      if (!this._overlayEl) return;
+      const en = this.isEn();
+      this._overlayEl.querySelectorAll('[data-rewind-play-id]').forEach(btn => {
+        const id = btn.getAttribute('data-rewind-play-id');
+        const isCurrent = this._bgmTrackId !== null && String(id) === String(this._bgmTrackId);
+        const isPlaying = isCurrent && this._bgmPlaying;
+        const isLoading = isCurrent && this._bgmLoading;
+        btn.classList.toggle('is-playing', isPlaying);
+        if (btn.classList.contains('rewind-play-top1-btn')) {
+          if (isLoading) btn.textContent = en ? '⏳ Loading...' : '⏳ Memuat...';
+          else if (isPlaying) btn.textContent = en ? '⏸ Pause #1' : '⏸ Jeda Lagu #1';
+          else btn.textContent = en ? '▶ Play #1 Song' : '▶ Putar Lagu #1';
+        } else {
+          btn.textContent = isLoading ? '⏳' : (isPlaying ? '⏸' : '▶');
+        }
+      });
     }
 
     // ==========================================

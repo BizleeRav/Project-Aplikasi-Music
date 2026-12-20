@@ -2167,3 +2167,64 @@
     cursor: default;
   }
 }
+
+/* ---------- Direct Preview Play Buttons (Top #1 & Top 5 Songs) ---------- */
+.rewind-play-top1-btn {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 22px;
+  border-radius: 999px;
+  border: none;
+  background: linear-gradient(135deg, #05d594, #38bdf8);
+  color: #041016;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(5, 213, 148, 0.28);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.2s ease, color 0.2s ease;
+}
+
+.rewind-play-top1-btn:hover {
+  transform: scale(1.04);
+  box-shadow: 0 12px 28px rgba(56, 189, 248, 0.36);
+}
+
+.rewind-play-top1-btn.is-playing {
+  background: linear-gradient(135deg, #f43f5e, #8b5cf6);
+  color: #ffffff;
+  box-shadow: 0 10px 24px rgba(244, 63, 94, 0.34);
+}
+
+.rewind-row-play-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.65);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.rewind-row-play-btn:hover {
+  transform: scale(1.08);
+  background: rgba(5, 213, 148, 0.26);
+  border-color: rgba(5, 213, 148, 0.65);
+}
+
+.rewind-row-play-btn.is-playing {
+  background: linear-gradient(135deg, #05d594, #38bdf8);
+  border-color: transparent;
+  color: #041016;
+  box-shadow: 0 0 16px rgba(5, 213, 148, 0.45);
+}
