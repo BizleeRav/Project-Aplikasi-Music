@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurasound-v150';
+const CACHE_NAME = 'aurasound-v151';
 
 const IMAGE_CACHE = 'aurasound-images-v4';
 

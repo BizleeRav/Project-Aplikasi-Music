@@ -8448,8 +8448,12 @@ class App {
 
       this.currentArtist = data.artist || { name: cleanName, subtitle: 'Artis Terverifikasi', avatar: '/images/supermix.jpg' };
       this.currentArtistTracks = data.tracks || [];
+      this.currentArtistTotalTracks = Number.isFinite(data.totalTracks) ? data.totalTracks : (data.tracks || []).length;
+      this.currentArtistTotalPages = Number.isFinite(data.totalPages) ? data.totalPages : Math.max(1, page);
       this.currentArtistHasMore = !!data.hasMore;
       this.artistCatalogSearchQuery = '';
+      clearTimeout(this._artistFilterTimer);
+      this._artistFilterReqId = (this._artistFilterReqId || 0) + 1;
 
       this.renderArtistShowcaseContent();
     } catch (err) {
@@ -8483,6 +8487,8 @@ class App {
     const artist = this.currentArtist;
     const tracks = this.currentArtistTracks || [];
     const page = this.currentArtistPage || 1;
+    const totalTracks = this.currentArtistTotalTracks || tracks.length;
+    const totalPages = this.currentArtistTotalPages || Math.max(1, page);
     const hasMore = this.currentArtistHasMore;
 
     const listKey = `artist-${artist.name}-p${page}`;
@@ -8532,7 +8538,7 @@ class App {
         <div class="artist-catalog-toolbar">
           <div class="artist-catalog-title-group">
             <h2 class="artist-catalog-heading">${isEn ? 'Songs & Releases' : 'Daftar Lagu & Rilis'}</h2>
-            <span class="artist-catalog-count-pill" id="artist-catalog-count">${tracks.length} ${isEn ? 'songs' : 'lagu'}</span>
+            <span class="artist-catalog-count-pill" id="artist-catalog-count">${totalTracks} ${isEn ? 'songs' : 'lagu'}</span>
           </div>
           <div class="artist-catalog-search-wrap">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -8548,7 +8554,7 @@ class App {
             <span>${isEn ? 'Previous' : 'Sebelumnya'}</span>
           </button>
           <div class="artist-page-indicator">
-            ${isEn ? 'Page' : 'Halaman'} <span class="artist-page-current">${page}</span>
+            ${isEn ? 'Page' : 'Halaman'} <span class="artist-page-current">${page}</span>${totalPages > 1 ? ` / ${totalPages}` : ''}
           </div>
           <button class="artist-pagination-btn" id="btn-artist-next-page" ${!hasMore ? 'disabled' : ''} onclick="window.app.changeArtistPage(${page + 1})">
             <span>${isEn ? 'Next' : 'Berikutnya'}</span>
@@ -8568,6 +8574,7 @@ class App {
     const artist = this.currentArtist;
     const page = this.currentArtistPage || 1;
     const listKey = `artist-${artist?.name || 'unknown'}-p${page}`;
+    this.registerTrackList(listKey, tracksToRender || []);
 
     if (!tracksToRender || tracksToRender.length === 0) {
       listContainer.innerHTML = `
@@ -8609,25 +8616,58 @@ class App {
   }
 
   filterArtistTracks(query) {
-    this.artistCatalogSearchQuery = (query || '').trim().toLowerCase();
+    const rawQuery = (query || '').trim();
+    const qLower = rawQuery.toLowerCase();
+    this.artistCatalogSearchQuery = qLower;
     const tracks = this.currentArtistTracks || [];
     const countEl = document.getElementById('artist-catalog-count');
+    const paginationEl = document.querySelector('#artist-showcase-content .artist-pagination-bar');
     const isEn = (this.userProfile?.lang === 'en');
 
-    if (!this.artistCatalogSearchQuery) {
-      if (countEl) countEl.textContent = `${tracks.length} ${isEn ? 'songs' : 'lagu'}`;
+    clearTimeout(this._artistFilterTimer);
+    const reqId = (this._artistFilterReqId || 0) + 1;
+    this._artistFilterReqId = reqId;
+
+    if (!qLower) {
+      const totalTracks = this.currentArtistTotalTracks || tracks.length;
+      if (countEl) countEl.textContent = `${totalTracks} ${isEn ? 'songs' : 'lagu'}`;
+      if (paginationEl) paginationEl.style.display = '';
       this.renderArtistTracksList(tracks);
       return;
     }
 
-    const filtered = tracks.filter(t => {
+    if (paginationEl) paginationEl.style.display = 'none';
+
+    const localFiltered = tracks.filter(t => {
       const title = (t.title || '').toLowerCase();
       const artist = (t.artist || '').toLowerCase();
-      return title.includes(this.artistCatalogSearchQuery) || artist.includes(this.artistCatalogSearchQuery);
+      const album = (t.album || '').toLowerCase();
+      return title.includes(qLower) || artist.includes(qLower) || album.includes(qLower);
     });
+    if (localFiltered.length > 0) {
+      if (countEl) countEl.textContent = `${localFiltered.length} ${isEn ? 'matched' : 'ditemukan'}`;
+      this.renderArtistTracksList(localFiltered);
+    }
 
-    if (countEl) countEl.textContent = `${filtered.length} ${isEn ? 'matched' : 'ditemukan'}`;
-    this.renderArtistTracksList(filtered);
+    const artistName = this.currentArtistName || this.currentArtist?.name || '';
+    if (!artistName) return;
+
+    this._artistFilterTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/artist/${encodeURIComponent(artistName)}?page=1&limit=50&q=${encodeURIComponent(rawQuery)}`);
+        const data = await res.json();
+        if (reqId !== this._artistFilterReqId) return;
+        if (!data.success) return;
+        const matched = data.tracks || [];
+        const matchedTotal = Number.isFinite(data.totalTracks) ? data.totalTracks : matched.length;
+        if (countEl) countEl.textContent = `${matchedTotal} ${isEn ? 'matched' : 'ditemukan'}`;
+        this.renderArtistTracksList(matched);
+      } catch (err) {
+        if (reqId !== this._artistFilterReqId) return;
+        if (countEl) countEl.textContent = `${localFiltered.length} ${isEn ? 'matched' : 'ditemukan'}`;
+        this.renderArtistTracksList(localFiltered);
+      }
+    }, 250);
   }
 
   changeArtistPage(newPage) {
