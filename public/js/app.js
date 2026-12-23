@@ -6,6 +6,7 @@
 // Multi-stage thumbnail fallback: original -> i.ytimg.com webp -> i.ytimg.com jpg -> supermix.jpg
 window.handleAuraThumbError = function (img, explicitId) {
   if (!img || img.tagName !== 'IMG') return false;
+  if (img.classList && img.classList.contains('artist-hero-avatar')) return false;
   const rawId = explicitId || img.dataset.ytId || img.closest?.('[data-track-id]')?.dataset?.trackId || '';
   const ytMatch = /^[a-zA-Z0-9_-]{11}$/.test(rawId)
     ? rawId
@@ -46,6 +47,7 @@ window.setAuraThumbSrc = function (img, trackOrUrl, explicitId) {
 document.addEventListener('error', (e) => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
+  if (img.classList && img.classList.contains('artist-hero-avatar')) return;
   if (img.src && img.src.endsWith('/images/supermix.jpg')) return;
   if (window.handleAuraThumbError(img)) {
     e.stopPropagation();
@@ -8446,7 +8448,7 @@ class App {
         throw new Error(data.error || 'Failed to load artist');
       }
 
-      this.currentArtist = data.artist || { name: cleanName, subtitle: 'Artis Terverifikasi', avatar: '/images/supermix.jpg' };
+      this.currentArtist = data.artist || { name: cleanName, subtitle: 'Artis Terverifikasi', avatar: '' };
       this.currentArtistTracks = data.tracks || [];
       this.currentArtistTotalTracks = Number.isFinite(data.totalTracks) ? data.totalTracks : (data.tracks || []).length;
       this.currentArtistTotalPages = Number.isFinite(data.totalPages) ? data.totalPages : Math.max(1, page);
@@ -8493,6 +8495,12 @@ class App {
 
     const listKey = `artist-${artist.name}-p${page}`;
     this.registerTrackList(listKey, tracks);
+    const validAvatar = (artist.avatar && !artist.avatar.includes('supermix.jpg'))
+      ? artist.avatar
+      : ((tracks[0]?.thumbnail && !tracks[0].thumbnail.includes('supermix.jpg')) ? tracks[0].thumbnail : '');
+    const avatarMarkup = validAvatar
+      ? `<img class="artist-hero-avatar" src="${validAvatar}" alt="${this.escapeHtml(artist.name)}" referrerpolicy="no-referrer" onerror="window.app.handleArtistAvatarError(this, '${this.escapeJs(artist.name)}')">`
+      : `<div class="artist-hero-avatar artist-avatar-monogram">${this.escapeHtml(this.getArtistInitials(artist.name))}</div>`;
 
     container.innerHTML = `
       <div class="artist-showcase-view">
@@ -8507,7 +8515,7 @@ class App {
           <div class="artist-hero-ambient"></div>
           <div class="artist-hero-content">
             <div class="artist-avatar-wrapper">
-              <img class="artist-hero-avatar" src="${artist.avatar || '/images/supermix.jpg'}" alt="${this.escapeHtml(artist.name)}" onerror="this.src='/images/supermix.jpg'">
+              ${avatarMarkup}
             </div>
             <div class="artist-hero-info">
               <div class="artist-verified-pill">
@@ -8675,6 +8683,25 @@ class App {
     if (this.currentArtist && this.currentArtist.name) {
       this.openArtistDetail(this.currentArtist.name, newPage, true);
     }
+  }
+
+  getArtistInitials(name) {
+    const clean = String(name || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+    if (!clean) return 'AR';
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (Array.from(parts[0])[0] + Array.from(parts[1])[0]).toUpperCase();
+    }
+    return Array.from(parts[0]).slice(0, 2).join('').toUpperCase();
+  }
+
+  handleArtistAvatarError(img, artistName) {
+    if (!img || !img.parentNode) return;
+    img.onerror = null;
+    const monogram = document.createElement('div');
+    monogram.className = 'artist-hero-avatar artist-avatar-monogram';
+    monogram.textContent = this.getArtistInitials(artistName);
+    img.parentNode.replaceChild(monogram, img);
   }
 
   closeArtistDetail() {

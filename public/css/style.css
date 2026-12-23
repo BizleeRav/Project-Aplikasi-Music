@@ -12493,6 +12493,18 @@ body.music-playing .cinema-turntable-arm {
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.6), 0 0 36px rgba(56, 189, 248, 0.3);
 }
 
+.artist-avatar-monogram {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.5rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #e2e8f0;
+  background: linear-gradient(135deg, #1e293b 0%, #0ea5e9 100%);
+  user-select: none;
+}
+
 .artist-hero-info {
   flex: 1;
   min-width: 0;

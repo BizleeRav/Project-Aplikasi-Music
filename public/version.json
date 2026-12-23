@@ -1,13 +1,13 @@
 {
-  "version": "1.3.27",
+  "version": "1.3.28",
   "desktop": {
-    "version": "1.1.53",
+    "version": "1.1.54",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Music"
   },
   "android": {
-    "versionCode": 31,
-    "versionName": "1.3.27",
+    "versionCode": 32,
+    "versionName": "1.3.28",
     "apkUrl": "https://project-aplikasi-music.vercel.app/download/AuraSound.apk",
-    "notes": "Update v1.3.27: Diskografi tab Verified Artist kini lengkap (Top Songs penuh, Albums & Singles/EPs), filter otomatis versi Live/Konser khusus di tab artis, dan pencarian mencakup seluruh katalog artis."
+    "notes": "Update v1.3.28: Foto profil asli artis di tab Verified Artist (tanpa gambar AI), diskografi lengkap Album/EP/Single + cover resmi artis, tanpa versi live di tab artis, serta hasil Aura Rewind kini terkunci permanen setelah muncul."
   }
 }

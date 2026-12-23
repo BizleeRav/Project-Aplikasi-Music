@@ -16,6 +16,7 @@
   const SLIDE_DURATION_MS = 6500;
   const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
   const DAY_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+  const SNAPSHOT_KEY_RE = /^(?:year:\d{4}|month:\d{4}-(0[1-9]|1[0-2]))$/;
 
   const MONTHS_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
   const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -220,6 +221,8 @@
     constructor() {
       this.app = null;
       this.stats = {};
+      this.snapshots = {};
+      this._hasSyncedOnce = false;
       this._session = null;
       this._overlayEl = null;
       this._stageEl = null;
@@ -254,6 +257,7 @@
     init(appInstance) {
       this.app = appInstance || window.app || null;
       this.stats = this._loadLocalStats();
+      this.snapshots = this._loadLocalSnapshots();
       this.renderHomeBanner();
       this.syncWithServer();
     }
@@ -283,6 +287,221 @@
       return 'aurasound_rewind_v1_' + String(this.getUserKey()).toLowerCase().replace(/[^a-z0-9@._-]/g, '_');
     }
 
+    snapshotsStorageKey() {
+      return 'aurasound_rewind_snapshots_v1_' + String(this.getUserKey()).toLowerCase().replace(/[^a-z0-9@._-]/g, '_');
+    }
+
+    _getSnapshotKey(periodType, periodKey) {
+      return `${periodType}:${periodKey}`;
+    }
+
+    _loadLocalSnapshots() {
+      try {
+        const raw = localStorage.getItem(this.snapshotsStorageKey());
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const cleaned = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (SNAPSHOT_KEY_RE.test(k) && v && typeof v === 'object' && Array.isArray(v.topTracks) && v.topTracks.length > 0) {
+            cleaned[k] = v;
+          }
+        }
+        return cleaned;
+      } catch (e) {
+        return {};
+      }
+    }
+
+    _saveLocalSnapshots() {
+      try {
+        localStorage.setItem(this.snapshotsStorageKey(), JSON.stringify(this.snapshots));
+      } catch (e) {
+        console.warn('[AuraRewind] localStorage snapshot save warning:', e);
+      }
+    }
+
+    _serializeSnapshot(data) {
+      const topTracks = (Array.isArray(data.topTracks) ? data.topTracks : []).slice(0, 20).map(t => ({
+        id: String(t.id),
+        title: String(t.title || 'Untitled'),
+        artist: String(t.artist || 'AuraSound'),
+        thumbnail: getBestThumb(t),
+        type: String(t.type || 'youtube'),
+        duration: String(t.duration || '0:00'),
+        plays: Math.max(0, Math.round(Number(t.plays) || 0)),
+        seconds: Math.max(0, Math.round(Number(t.seconds) || 0))
+      }));
+
+      const topArtists = (Array.isArray(data.topArtists) ? data.topArtists : []).slice(0, 5).map(a => ({
+        name: String(a.name || 'AuraSound'),
+        plays: Math.max(0, Math.round(Number(a.plays) || 0)),
+        seconds: Math.max(0, Math.round(Number(a.seconds) || 0)),
+        thumbnail: String(a.thumbnail || '/images/supermix.jpg')
+      }));
+
+      const defaultRanges = { morning: '05–11', noon: '11–15', evening: '15–19', night: '19–23', latenight: '23–05' };
+      const slotKeys = ['morning', 'noon', 'evening', 'night', 'latenight'];
+      const rawSlots = Array.isArray(data.timeSlots) ? data.timeSlots : [];
+      const timeSlots = slotKeys.map(sk => {
+        const found = rawSlots.find(s => s && s.key === sk);
+        return {
+          key: sk,
+          range: found && found.range ? String(found.range) : defaultRanges[sk],
+          count: Math.max(0, Math.round(Number(found?.count) || 0))
+        };
+      });
+
+      const persona = data.persona ? {
+        key: String(data.persona.key || ''),
+        icon: String(data.persona.icon || '✨'),
+        title: String(data.persona.title || 'Vibe Curator'),
+        desc: String(data.persona.desc || '')
+      } : { key: '', icon: '✨', title: 'Vibe Curator', desc: '' };
+
+      return {
+        periodType: data.periodType === 'year' ? 'year' : 'month',
+        periodKey: String(data.periodKey),
+        lockedAt: Number(data.lockedAt) > 0 ? Math.round(Number(data.lockedAt)) : Date.now(),
+        totalSeconds: Math.max(0, Math.round(Number(data.totalSeconds) || 0)),
+        totalMinutes: Math.max(0, Math.round(Number(data.totalMinutes) || 0)),
+        totalHours: Number.isFinite(Number(data.totalHours)) ? +(Number(data.totalHours)).toFixed(1) : 0,
+        totalPlays: Math.max(0, Math.round(Number(data.totalPlays) || 0)),
+        uniqueTracks: Math.max(topTracks.length, Math.round(Number(data.uniqueTracks) || 0)),
+        uniqueArtists: Math.max(topArtists.length, Math.round(Number(data.uniqueArtists) || 0)),
+        activeDaysCount: Math.max(0, Math.round(Number(data.activeDaysCount) || 0)),
+        longestStreak: Math.max(0, Math.round(Number(data.longestStreak) || 0)),
+        topTracks,
+        topArtists,
+        timeSlots,
+        peakSlotKey: (data.peakSlot && data.peakSlot.key) ? String(data.peakSlot.key) : 'night',
+        peakMonth: data.peakMonth ? { ...data.peakMonth } : null,
+        persona,
+        isPreviewFromHistory: Boolean(data.isPreviewFromHistory)
+      };
+    }
+
+    _hydrateSnapshot(snap) {
+      const en = this.isEn();
+      const slotLabels = {
+        morning: en ? 'Morning' : 'Pagi',
+        noon: en ? 'Midday' : 'Siang',
+        evening: en ? 'Evening' : 'Sore',
+        night: en ? 'Night' : 'Malam',
+        latenight: en ? 'Late' : 'Begadang'
+      };
+      const defaultRanges = { morning: '05–11', noon: '11–15', evening: '15–19', night: '19–23', latenight: '23–05' };
+      const slotKeys = ['morning', 'noon', 'evening', 'night', 'latenight'];
+      const rawSlots = Array.isArray(snap.timeSlots) ? snap.timeSlots : [];
+      const timeSlots = slotKeys.map(sk => {
+        const found = rawSlots.find(s => s && s.key === sk);
+        return {
+          key: sk,
+          label: slotLabels[sk],
+          range: found && found.range ? String(found.range) : defaultRanges[sk],
+          count: Math.max(0, Math.round(Number(found?.count) || 0))
+        };
+      });
+      const peakSlot = timeSlots.find(s => s.key === snap.peakSlotKey) || timeSlots[3];
+
+      const personaDescMap = {
+        'Midnight Dreamer': en
+          ? 'Your best music moments happen when the city finally goes quiet.'
+          : 'Momen musik terbaikmu selalu hadir saat malam sudah tenang dan dunia terlelap.',
+        'Morning Energizer': en
+          ? 'You kick off every day with crisp beats and fresh energy.'
+          : 'Kamu selalu memulai hari lebih hidup ditemani playlist favorit sejak pagi.',
+        'On-Repeat Loyalist': en
+          ? 'When a track hits right, you replay it until every lyric feels like home.'
+          : 'Begitu nemu satu lagu yang pas di hati, kamu rela memutarnya berulang kali tanpa bosan.',
+        'Sound Explorer': en
+          ? 'You love wandering across artists, genres, and fresh moods.'
+          : 'Selera musikmu luas banget — selalu penasaran menjelajahi artis dan nuansa baru.',
+        'Aura Devotee': en
+          ? 'Music is your daily companion — steady rhythm, deep focus, pure vibes.'
+          : 'Musik sudah jadi teman harian setia yang selalu nemenin aktivitas dan mood-mu.',
+        'Vibe Curator': en
+          ? 'Every track you pick is chosen for the exact feeling of the moment.'
+          : 'Setiap lagu yang kamu putar selalu dipilih dengan rasa dan vibe yang tepat.'
+      };
+
+      const rawPersona = snap.persona || {};
+      const personaTitle = rawPersona.title || 'Vibe Curator';
+      const persona = {
+        key: rawPersona.key || '',
+        icon: rawPersona.icon || '✨',
+        title: personaTitle,
+        desc: personaDescMap[personaTitle] || rawPersona.desc || ''
+      };
+
+      const topTracks = (Array.isArray(snap.topTracks) ? snap.topTracks : []).map(t => ({
+        ...t,
+        thumbnail: getBestThumb(t)
+      }));
+
+      const topArtists = (Array.isArray(snap.topArtists) ? snap.topArtists : []).map(a => {
+        const cachedAvatar = this._getCachedArtistAvatar(a.name);
+        return {
+          ...a,
+          thumbnail: (cachedAvatar && !isPlaceholderThumb(cachedAvatar))
+            ? cachedAvatar
+            : (a.thumbnail || '/images/supermix.jpg')
+        };
+      });
+
+      const totalSeconds = Math.max(0, Math.round(Number(snap.totalSeconds) || 0));
+      const totalMinutes = Math.max(0, Math.round(Number(snap.totalMinutes) || (totalSeconds > 0 ? Math.max(1, Math.round(totalSeconds / 60)) : 0)));
+      const totalHours = Number.isFinite(Number(snap.totalHours)) ? +(Number(snap.totalHours)).toFixed(1) : +(totalMinutes / 60).toFixed(1);
+
+      return {
+        periodType: snap.periodType === 'year' ? 'year' : 'month',
+        periodKey: String(snap.periodKey),
+        label: this.getPeriodLabel(snap.periodType, snap.periodKey),
+        shortLabel: this.getPeriodLabel(snap.periodType, snap.periodKey, true),
+        totalSeconds,
+        totalMinutes,
+        totalHours,
+        totalPlays: Math.max(0, Math.round(Number(snap.totalPlays) || 0)),
+        uniqueTracks: Math.max(topTracks.length, Math.round(Number(snap.uniqueTracks) || 0)),
+        uniqueArtists: Math.max(topArtists.length, Math.round(Number(snap.uniqueArtists) || 0)),
+        activeDaysCount: Math.max(0, Math.round(Number(snap.activeDaysCount) || 0)),
+        longestStreak: Math.max(0, Math.round(Number(snap.longestStreak) || 0)),
+        topTracks,
+        topArtists,
+        timeSlots,
+        peakSlot,
+        peakMonth: snap.peakMonth ? { ...snap.peakMonth } : null,
+        persona,
+        isPreviewFromHistory: Boolean(snap.isPreviewFromHistory),
+        isLocked: true,
+        lockedAt: Number(snap.lockedAt) || 0,
+        isEmpty: topTracks.length === 0
+      };
+    }
+
+    lockPeriodSnapshot(periodType, periodKey, data) {
+      const key = this._getSnapshotKey(periodType, periodKey);
+      if (!SNAPSHOT_KEY_RE.test(key)) return false;
+      if (!data || data.isEmpty || !Array.isArray(data.topTracks) || data.topTracks.length === 0) return false;
+      if (this.snapshots && this.snapshots[key]) return false;
+
+      this.snapshots = this.snapshots || {};
+      this.snapshots[key] = this._serializeSnapshot(data);
+      this._saveLocalSnapshots();
+
+      const userKey = this.getUserKey();
+      fetch('/api/user/rewind/sync', {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({
+          userId: userKey,
+          rewindStats: this.stats,
+          rewindSnapshots: this.snapshots
+        })
+      }).catch(() => {});
+      return true;
+    }
+
     _loadLocalStats() {
       try {
         const raw = localStorage.getItem(this.storageKey());
@@ -309,6 +528,8 @@
 
     onUserChanged() {
       this.stats = this._loadLocalStats();
+      this.snapshots = this._loadLocalSnapshots();
+      this._hasSyncedOnce = false;
       this.renderHomeBanner();
       this.syncWithServer();
     }
@@ -316,6 +537,7 @@
     async syncWithServer() {
       if (this._isSyncing) return;
       this._isSyncing = true;
+      let snapshotChanged = false;
       try {
         const userKey = this.getUserKey();
         const res = await fetch(`/api/user/rewind?userId=${encodeURIComponent(userKey)}`, {
@@ -326,18 +548,17 @@
         if (!data || !data.success) return;
 
         const serverStats = (data.rewindStats && typeof data.rewindStats === 'object') ? data.rewindStats : {};
+        const serverSnapshots = (data.rewindSnapshots && typeof data.rewindSnapshots === 'object') ? data.rewindSnapshots : {};
         const serverKeys = Object.keys(serverStats).filter(k => MONTH_KEY_RE.test(k));
         const localKeys = Object.keys(this.stats).filter(k => MONTH_KEY_RE.test(k));
+        const serverSnapKeys = Object.keys(serverSnapshots).filter(k => SNAPSHOT_KEY_RE.test(k));
+        const localSnapKeys = Object.keys(this.snapshots || {}).filter(k => SNAPSHOT_KEY_RE.test(k));
+
+        let needPushBack = false;
 
         if (serverKeys.length === 0 && localKeys.length > 0) {
-          // Self-heal server DB (e.g. after Vercel cold restart)
-          fetch('/api/user/rewind/sync', {
-            method: 'POST',
-            headers: this.getAuthHeaders(),
-            body: JSON.stringify({ userId: userKey, rewindStats: this.stats })
-          }).catch(() => {});
+          needPushBack = true;
         } else if (serverKeys.length > 0) {
-          let needPushBack = false;
           const allKeys = new Set([...serverKeys, ...localKeys]);
           for (const mk of allKeys) {
             if (!serverStats[mk] && this.stats[mk]) {
@@ -351,19 +572,56 @@
             }
           }
           this._saveLocalStats();
-          if (needPushBack) {
-            fetch('/api/user/rewind/sync', {
-              method: 'POST',
-              headers: this.getAuthHeaders(),
-              body: JSON.stringify({ userId: userKey, rewindStats: this.stats })
-            }).catch(() => {});
+        }
+
+        // First-locked-wins snapshot merge across laptop & phone
+        const allSnapKeys = new Set([...serverSnapKeys, ...localSnapKeys]);
+        for (const sk of allSnapKeys) {
+          const srv = serverSnapshots[sk];
+          const loc = this.snapshots[sk];
+          if (srv && (!loc || !Array.isArray(loc.topTracks) || loc.topTracks.length === 0)) {
+            if (Array.isArray(srv.topTracks) && srv.topTracks.length > 0) {
+              this.snapshots[sk] = srv;
+              snapshotChanged = true;
+            }
+          } else if (loc && !srv) {
+            needPushBack = true;
+          } else if (srv && loc && Array.isArray(srv.topTracks) && srv.topTracks.length > 0) {
+            const srvLocked = Number(srv.lockedAt) || 0;
+            const locLocked = Number(loc.lockedAt) || 0;
+            if (srvLocked > 0 && (locLocked === 0 || srvLocked < locLocked)) {
+              this.snapshots[sk] = srv;
+              snapshotChanged = true;
+            } else if (locLocked > 0 && (srvLocked === 0 || locLocked < srvLocked)) {
+              needPushBack = true;
+            }
           }
         }
-        this.renderHomeBanner();
+        if (snapshotChanged) {
+          this._saveLocalSnapshots();
+        }
+
+        if (needPushBack) {
+          fetch('/api/user/rewind/sync', {
+            method: 'POST',
+            headers: this.getAuthHeaders(),
+            body: JSON.stringify({
+              userId: userKey,
+              rewindStats: this.stats,
+              rewindSnapshots: this.snapshots
+            })
+          }).catch(() => {});
+        }
       } catch (e) {
-        // Offline or network hiccup — local stats continue working smoothly
+        // Offline or network hiccup — local stats & snapshots continue working smoothly
       } finally {
         this._isSyncing = false;
+        this._hasSyncedOnce = true;
+        this.renderHomeBanner();
+        if (snapshotChanged && this._overlayEl && this._currentPeriodType && this._currentPeriodKey) {
+          this._currentData = this.computeRewindData(this._currentPeriodType, this._currentPeriodKey);
+          this._renderSlide(this._currentSlide);
+        }
       }
     }
 
@@ -557,6 +815,17 @@
         }
       }
 
+      for (const sk of Object.keys(this.snapshots || {})) {
+        if (SNAPSHOT_KEY_RE.test(sk)) {
+          const [t, k] = sk.split(':');
+          if (t === 'year') yearSet.add(k);
+          else if (t === 'month') {
+            monthSet.add(k);
+            yearSet.add(k.slice(0, 4));
+          }
+        }
+      }
+
       const years = Array.from(yearSet).sort().reverse().map(y => ({
         type: 'year',
         key: y,
@@ -705,6 +974,11 @@
     }
 
     computeRewindData(periodType, periodKey) {
+      const snapKey = this._getSnapshotKey(periodType, periodKey);
+      if (this.snapshots && this.snapshots[snapKey]) {
+        return this._hydrateSnapshot(this.snapshots[snapKey]);
+      }
+
       const matchingKeys = Object.keys(this.stats).filter(mk => {
         if (!MONTH_KEY_RE.test(mk)) return false;
         return periodType === 'year' ? mk.startsWith(periodKey + '-') : mk === periodKey;
@@ -935,6 +1209,10 @@
         return;
       }
 
+      if (this._hasSyncedOnce || !this._isSyncing) {
+        this.lockPeriodSnapshot(primary.type, primary.key, data);
+      }
+
       const en = this.isEn();
       const topTrack = data.topTracks[0];
       const topArtist = data.topArtists[0];
@@ -996,6 +1274,9 @@
       this._currentPeriodType = periodType;
       this._currentPeriodKey = periodKey;
       this._currentData = this.computeRewindData(periodType, periodKey);
+      if (this._currentData && !this._currentData.isEmpty) {
+        this.lockPeriodSnapshot(periodType, periodKey, this._currentData);
+      }
       this._currentSlide = 0;
       this._isPaused = false;
 
@@ -1016,6 +1297,9 @@
       this._currentPeriodType = type;
       this._currentPeriodKey = key;
       this._currentData = this.computeRewindData(type, key);
+      if (this._currentData && !this._currentData.isEmpty) {
+        this.lockPeriodSnapshot(type, key, this._currentData);
+      }
       this._currentSlide = 0;
       this._isPaused = false;
       if (this._stageEl) this._stageEl.classList.remove('is-paused');

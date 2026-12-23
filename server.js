@@ -1092,6 +1092,36 @@ function isLiveArtistTrack(title = '', albumName = '') {
   return false;
 }
 
+function formatArtistAvatarUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url || url.includes('/images/supermix.jpg')) return '';
+  if (url.includes('googleusercontent.com')) {
+    if (/=w\d+-h\d+[^"]*/.test(url)) {
+      return url.replace(/=w\d+-h\d+[^"]*/, '=w400-h400-p-l90-rj');
+    }
+    if (/=s\d+[^"]*/.test(url)) {
+      return url.replace(/=s\d+[^"]*/, '=w400-h400-p-l90-rj');
+    }
+  }
+  return url;
+}
+
+function isNonSongArtistVideo(title = '') {
+  const t = String(title || '').trim();
+  if (!t) return true;
+  return /\b(?:crossfade|digest|teaser|trailer|preview|making(?:\s*of)?|behind\s*the\s*scenes|bts\b|vlog|interview|commentary|reaction|dance\s*practice|choreography|shorts?|commercial|spot\b|announcement|highlight\s*medley|tracklist|album\s*sampler|audio\s*snippet|tutorial|unboxing|q\s*&\s*a|podcast|documentary|message\s*video|greeting|countdown)\b|クロスフェード|ティザー|トレーラー|メイキング|ダイジェスト|全曲試聴|視聴動画|티저|트레일러|메이킹|하이라이트\s*메들리|안무\s*영상|비하인드/i.test(t);
+}
+
+function parseDurationTextToSec(durStr = '') {
+  const s = String(durStr || '').trim();
+  if (!s) return 0;
+  const parts = s.split(':').map(n => parseInt(n, 10));
+  if (parts.some(n => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
 function formatArtistTrackThumb(rawUrl, fallback = '/images/supermix.jpg') {
   const url = String(rawUrl || '').trim();
   if (!url) return fallback;
@@ -1208,7 +1238,7 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
   let artistInfo = {
     name: artistName,
     subtitle: 'Artis Terverifikasi',
-    avatar: '/images/supermix.jpg',
+    avatar: '',
     banner: ''
   };
 
@@ -1222,19 +1252,23 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
       let artistBrowseId = null;
 
       if (card) {
-        if (card.title?.text) artistInfo.name = card.title.text;
-        if (card.subtitle?.text) artistInfo.subtitle = card.subtitle.text;
-        const rawThumb = card.thumbnail?.contents?.[0]?.url;
-        if (rawThumb) {
-          artistInfo.avatar = rawThumb.includes('googleusercontent.com')
-            ? rawThumb.replace(/=w\d+-h\d+[^"]*/, '=w400-h400-l85-rw')
-            : rawThumb;
-          artistInfo.banner = artistInfo.avatar;
+        const cardBrowseId = card.title?.endpoint?.payload?.browseId || card.on_tap?.payload?.browseId || null;
+        const cardSub = String(card.subtitle?.text || '').trim();
+        const isCardArtist = Boolean(cardBrowseId && (/^artist\b/i.test(cardSub) || String(cardBrowseId).startsWith('UC')));
+        if (isCardArtist) {
+          if (card.title?.text) artistInfo.name = card.title.text;
+          if (cardSub) artistInfo.subtitle = cardSub;
+          const rawThumb = card.thumbnail?.contents?.[0]?.url || card.thumbnail?.[0]?.url || '';
+          const avatarUrl = formatArtistAvatarUrl(rawThumb);
+          if (avatarUrl) {
+            artistInfo.avatar = avatarUrl;
+            artistInfo.banner = avatarUrl;
+          }
+          artistBrowseId = cardBrowseId;
         }
-        artistBrowseId = card.title?.endpoint?.payload?.browseId || card.on_tap?.payload?.browseId || null;
       }
 
-      // Fallback artist search if MusicCardShelf didn't provide an artist browseId
+      // Fallback artist search if MusicCardShelf was missing or wasn't an artist card (e.g. playlist)
       if (!artistBrowseId) {
         try {
           const artistSearch = await yt.music.search(artistName, { type: 'artist' });
@@ -1245,15 +1279,14 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
           if (matchedItem) {
             artistBrowseId = matchedItem.id || matchedItem.endpoint?.payload?.browseId || null;
             const matchedName = matchedItem.name || matchedItem.title?.text || matchedItem.title || '';
-            if (matchedName && (!card || !card.title?.text)) artistInfo.name = matchedName;
+            if (matchedName) artistInfo.name = matchedName;
             const matchedSub = matchedItem.subtitle?.text || matchedItem.subscribers || '';
             if (matchedSub && artistInfo.subtitle === 'Artis Terverifikasi') artistInfo.subtitle = matchedSub;
             const matchedThumb = matchedItem.thumbnails?.[0]?.url || matchedItem.thumbnail?.contents?.[0]?.url || '';
-            if (matchedThumb && artistInfo.avatar === '/images/supermix.jpg') {
-              artistInfo.avatar = matchedThumb.includes('googleusercontent.com')
-                ? matchedThumb.replace(/=w\d+-h\d+[^"]*/, '=w400-h400-l85-rw')
-                : matchedThumb;
-              artistInfo.banner = artistInfo.avatar;
+            const avatarUrl = formatArtistAvatarUrl(matchedThumb);
+            if (avatarUrl && !artistInfo.avatar) {
+              artistInfo.avatar = avatarUrl;
+              artistInfo.banner = avatarUrl;
             }
           }
         } catch (fallbackErr) {
@@ -1264,6 +1297,18 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
       if (artistBrowseId) {
         try {
           const artistChannel = await yt.music.getArtist(artistBrowseId);
+          if (artistChannel?.header?.title?.text && normalizeForCompare(artistInfo.name) === normalizeForCompare(artistName)) {
+            artistInfo.name = artistChannel.header.title.text;
+          }
+          if (!artistInfo.avatar) {
+            const headerContents = artistChannel?.header?.thumbnail?.contents || artistChannel?.header?.foreground_thumbnail?.contents || [];
+            const rawHeaderThumb = headerContents[0]?.url || headerContents[headerContents.length - 1]?.url || '';
+            const headerAvatar = formatArtistAvatarUrl(rawHeaderThumb);
+            if (headerAvatar) {
+              artistInfo.avatar = headerAvatar;
+              artistInfo.banner = headerAvatar;
+            }
+          }
           const sections = artistChannel.sections || [];
           const topSongsShelf = sections.find(sec =>
             sec.type === 'MusicShelf' || /top songs|songs|lagu/i.test(sec.title?.text || sec.header?.title?.text || '')
@@ -1308,6 +1353,7 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
 
           const albumTracks = [];
           const singleTracks = [];
+          const videoTracks = [];
 
           if (fullDiscography) {
             const collectSectionReleases = async (sec) => {
@@ -1374,48 +1420,84 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
 
             const albumsSec = sections.find(sec => /^albums$/i.test(String(sec.header?.title?.text || sec.title?.text || '').trim()));
             const singlesSec = sections.find(sec => /^singles(?:\s*&\s*eps?)?$|^eps?$/i.test(String(sec.header?.title?.text || sec.title?.text || '').trim()));
+            const videosSec = sections.find(sec => /^videos$/i.test(String(sec.header?.title?.text || sec.title?.text || '').trim()));
+            const videosPlaylistId = videosSec?.header?.more_content?.endpoint?.payload?.browseId || videosSec?.endpoint?.payload?.browseId || null;
 
-            const [studioAlbums, singleReleases] = await Promise.all([
+            const [studioAlbums, singleReleases, videosPl] = await Promise.all([
               collectSectionReleases(albumsSec),
-              collectSectionReleases(singlesSec)
+              collectSectionReleases(singlesSec),
+              videosPlaylistId
+                ? yt.music.getPlaylist(videosPlaylistId).catch(() => null)
+                : Promise.resolve(null)
             ]);
 
             if (studioAlbums.length > 0) {
-              const albResults = await runWithConcurrency(studioAlbums.slice(0, 25), 6, fetchAlbumReleaseTracks);
+              const albResults = await runWithConcurrency(studioAlbums.slice(0, 40), 8, fetchAlbumReleaseTracks);
               for (const list of albResults) {
                 if (Array.isArray(list)) albumTracks.push(...list);
               }
             }
 
-            const coveredTitleKeys = new Set();
-            for (const t of topSongsTracks) {
-              const k = normalizeArtistTrackDedupKey(t.title);
-              if (k) coveredTitleKeys.add(k);
-            }
-            for (const t of albumTracks) {
-              const k = normalizeArtistTrackDedupKey(t.title);
-              if (k) coveredTitleKeys.add(k);
+            let singlesToFetch = singleReleases;
+            if (singleReleases.length > 75) {
+              const coveredTitleKeys = new Set();
+              for (const t of topSongsTracks) {
+                const k = normalizeArtistTrackDedupKey(t.title);
+                if (k) coveredTitleKeys.add(k);
+              }
+              for (const t of albumTracks) {
+                const k = normalizeArtistTrackDedupKey(t.title);
+                if (k) coveredTitleKeys.add(k);
+              }
+              const prioritySingles = [];
+              const otherSingles = [];
+              for (const rel of singleReleases) {
+                const isEp = /\bep\b/i.test(rel.subtitle || '') || /\bep\b/i.test(rel.title || '');
+                const k = normalizeArtistTrackDedupKey(rel.title);
+                if (isEp || !k || !coveredTitleKeys.has(k)) {
+                  prioritySingles.push(rel);
+                } else {
+                  otherSingles.push(rel);
+                }
+              }
+              singlesToFetch = [...prioritySingles, ...otherSingles].slice(0, 75);
             }
 
-            const uncoveredSingles = singleReleases.filter(rel => {
-              if (/\bep\b/i.test(rel.subtitle || '') || /\bep\b/i.test(rel.title || '')) return true;
-              const k = normalizeArtistTrackDedupKey(rel.title);
-              if (!k) return true;
-              return !coveredTitleKeys.has(k);
-            });
-
-            if (uncoveredSingles.length > 0) {
-              const singleResults = await runWithConcurrency(uncoveredSingles.slice(0, 30), 6, fetchAlbumReleaseTracks);
+            if (singlesToFetch.length > 0) {
+              const singleResults = await runWithConcurrency(singlesToFetch, 8, fetchAlbumReleaseTracks);
               for (const list of singleResults) {
                 if (Array.isArray(list)) singleTracks.push(...list);
               }
             }
+
+            // Collect official covers / channel-only songs uploaded by the artist themselves
+            if (videosPl && Array.isArray(videosPl.items) && videosPl.items.length > 0) {
+              for (const item of videosPl.items) {
+                if (!item || !item.id) continue;
+                const rawVideoArtist = Array.isArray(item.artists) && item.artists.length > 0
+                  ? item.artists.map(a => a.name).join(', ')
+                  : (typeof item.author === 'string' && item.author.trim()
+                    ? item.author.trim()
+                    : (item.flex_columns?.[1]?.title?.text && !/\b(?:plays?|views?|listeners?)\b/i.test(item.flex_columns[1].title.text)
+                      ? item.flex_columns[1].title.text
+                      : ''));
+                if (!isStrictArtistMatch(artistInfo.name, rawVideoArtist, '')) continue;
+                const mapped = mapArtistPlaylistItem(item, artistInfo);
+                if (!mapped) continue;
+                if (isLiveArtistTrack(mapped.title, mapped.album)) continue;
+                if (isNonSongArtistVideo(mapped.title)) continue;
+                const sec = parseDurationTextToSec(mapped.duration);
+                if (sec > 0 && (sec < 45 || sec > 720)) continue;
+                videoTracks.push(mapped);
+              }
+            }
           }
 
-          // Merge in priority order (Top Songs -> Studio Albums -> Uncovered Singles/EPs) & deduplicate
+          // Merge in priority order (Top Songs -> Studio Albums -> Singles/EPs) & deduplicate
           const merged = [...topSongsTracks, ...albumTracks, ...singleTracks];
           const seenIds = new Set();
           const seenTitleKeys = new Set();
+          const seenTitleVariants = new Set();
           allOfficialTracks = [];
           for (const t of merged) {
             if (!t || !t.id) continue;
@@ -1424,7 +1506,40 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
             if (titleKey && seenTitleKeys.has(titleKey)) continue;
             seenIds.add(t.id);
             if (titleKey) seenTitleKeys.add(titleKey);
+            for (const v of getTitleVariants(t.title, artistInfo.name)) {
+              if (v && v.length >= 2) seenTitleVariants.add(v);
+            }
             allOfficialTracks.push(t);
+          }
+
+          // Append official artist-owned videos/covers only if not already present in audio catalog
+          for (const vt of videoTracks) {
+            if (!vt || !vt.id || seenIds.has(vt.id)) continue;
+            const titleKey = normalizeArtistTrackDedupKey(vt.title);
+            if (titleKey && seenTitleKeys.has(titleKey)) continue;
+            const variants = getTitleVariants(vt.title, artistInfo.name);
+            let dupVariant = false;
+            for (const v of variants) {
+              if (v && v.length >= 2 && seenTitleVariants.has(v)) {
+                dupVariant = true;
+                break;
+              }
+            }
+            if (dupVariant) continue;
+            seenIds.add(vt.id);
+            if (titleKey) seenTitleKeys.add(titleKey);
+            for (const v of variants) {
+              if (v && v.length >= 2) seenTitleVariants.add(v);
+            }
+            allOfficialTracks.push(vt);
+          }
+
+          if (!artistInfo.avatar && allOfficialTracks.length > 0) {
+            const goodThumb = allOfficialTracks.find(t => t && t.thumbnail && !t.thumbnail.includes('supermix.jpg'))?.thumbnail || '';
+            if (goodThumb) {
+              artistInfo.avatar = goodThumb;
+              artistInfo.banner = goodThumb;
+            }
           }
 
           hasOfficialPlaylist = allOfficialTracks.length > 0;
@@ -1464,10 +1579,7 @@ app.get('/api/artist/:name', async (req, res) => {
 
     let filtered = [];
     if (hasOfficialPlaylist && allOfficialTracks.length > 0) {
-      filtered = allOfficialTracks.filter(t =>
-        isStrictArtistMatch(artistInfo.name, t.artist, t.title) &&
-        !isLiveArtistTrack(t.title, t.album)
-      );
+      filtered = allOfficialTracks.filter(t => !isLiveArtistTrack(t.title, t.album));
     } else {
       let rawTracks = await searchYouTubeMusicSongs(artistName, 50, q ? 1 : page);
       if ((!rawTracks || rawTracks.length === 0) && page === 1) {
@@ -1497,9 +1609,13 @@ app.get('/api/artist/:name', async (req, res) => {
       ? filtered.length > startIdx + limit
       : filtered.length >= limit;
 
-    if ((!artistInfo.avatar || artistInfo.avatar === '/images/supermix.jpg') && paginatedTracks.length > 0) {
-      artistInfo.avatar = paginatedTracks[0].thumbnail;
-      artistInfo.banner = paginatedTracks[0].thumbnail;
+    if ((!artistInfo.avatar || artistInfo.avatar.includes('supermix.jpg')) && paginatedTracks.length > 0) {
+      const validThumb = paginatedTracks.find(t => t && t.thumbnail && !t.thumbnail.includes('supermix.jpg'))?.thumbnail || '';
+      artistInfo.avatar = validThumb;
+      artistInfo.banner = validThumb;
+    } else if (artistInfo.avatar && artistInfo.avatar.includes('supermix.jpg')) {
+      artistInfo.avatar = '';
+      artistInfo.banner = '';
     }
 
     res.json({
@@ -3048,9 +3164,10 @@ function resolveRewindUserKey(req) {
 app.get('/api/user/rewind', (req, res) => {
   try {
     const userKey = resolveRewindUserKey(req);
-    if (!userKey) return res.json({ success: true, rewindStats: {} });
+    if (!userKey) return res.json({ success: true, rewindStats: {}, rewindSnapshots: {} });
     const rewindStats = userDb.getUserRewindStats(userKey);
-    res.json({ success: true, rewindStats });
+    const rewindSnapshots = userDb.getUserRewindSnapshots(userKey);
+    res.json({ success: true, rewindStats, rewindSnapshots });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -3081,12 +3198,19 @@ app.post('/api/user/rewind/log', (req, res) => {
 app.post('/api/user/rewind/sync', (req, res) => {
   try {
     const userKey = resolveRewindUserKey(req);
-    const { rewindStats } = req.body || {};
-    if (!userKey || !rewindStats || typeof rewindStats !== 'object' || Array.isArray(rewindStats)) {
-      return res.status(400).json({ success: false, error: 'userKey dan rewindStats diperlukan' });
+    const { rewindStats, rewindSnapshots } = req.body || {};
+    const hasStats = rewindStats && typeof rewindStats === 'object' && !Array.isArray(rewindStats);
+    const hasSnapshots = rewindSnapshots && typeof rewindSnapshots === 'object' && !Array.isArray(rewindSnapshots);
+    if (!userKey || (!hasStats && !hasSnapshots)) {
+      return res.status(400).json({ success: false, error: 'userKey dan rewindStats/rewindSnapshots diperlukan' });
     }
-    const merged = userDb.mergeUserRewindStats(userKey, rewindStats);
-    res.json({ success: true, rewindStats: merged });
+    const mergedStats = hasStats
+      ? userDb.mergeUserRewindStats(userKey, rewindStats)
+      : userDb.getUserRewindStats(userKey);
+    const mergedSnapshots = hasSnapshots
+      ? userDb.mergeUserRewindSnapshots(userKey, rewindSnapshots)
+      : userDb.getUserRewindSnapshots(userKey);
+    res.json({ success: true, rewindStats: mergedStats, rewindSnapshots: mergedSnapshots });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
