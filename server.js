@@ -1219,9 +1219,79 @@ function mapArtistPlaylistItem(item, artistInfo) {
   };
 }
 
+function cleanArtistQueryName(rawName = '') {
+  const original = String(rawName || '').trim();
+  if (!original) return '';
+
+  let s = original.replace(/\s*-\s*Topic$/i, '').trim();
+  if (/^ayase\s*\/\s*yoasobi$/i.test(s)) return 'YOASOBI';
+  if (/\s*\/\s*n-buna(?:\s+official)?$/i.test(s)) {
+    s = s.split(/\s*\/\s*/)[0].trim();
+  }
+
+  let prev;
+  do {
+    prev = s;
+    s = s
+      .replace(/[【（(]\s*(?:公式|official(?:\s*channel)?)\s*[】）)]/gi, '')
+      .replace(/\s*(?:公式|ちゃんねる|チャンネル)\s*$/g, '')
+      .replace(/\s+(?:official(?:\s+(?:youtube|music)?\s*channel)?|youtube\s+channel|music\s+channel|channel|vevo)\s*$/i, '')
+      .trim();
+  } while (s !== prev && s.length > 0);
+
+  return s || original;
+}
+
+function parseArtistAudienceCount(subtitle = '') {
+  const s = String(subtitle || '');
+  const m = s.match(/(\d+(?:[.,]\d+)?)\s*([KMB])?\s*(?:monthly\s*audience|monthly\s*listeners|subscribers?|pendengar|pelanggan)/i);
+  if (!m) return 0;
+  const num = parseFloat(m[1].replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = (m[2] || '').toUpperCase();
+  if (unit === 'B') return Math.round(num * 1e9);
+  if (unit === 'M') return Math.round(num * 1e6);
+  if (unit === 'K') return Math.round(num * 1e3);
+  return Math.round(num);
+}
+
+function pickBestArtistSearchItem(items, targetName) {
+  const valid = (Array.isArray(items) ? items : []).filter(it => it && (it.id || it.endpoint?.payload?.browseId));
+  if (valid.length === 0) return null;
+
+  const targetNorm = normalizeForCompare(targetName);
+  const scored = valid.map((it, idx) => {
+    const name = it.name || it.title?.text || it.title || '';
+    const sub = it.subtitle?.text || it.subscribers || '';
+    return {
+      item: it,
+      idx,
+      norm: normalizeForCompare(name),
+      audience: parseArtistAudienceCount(sub)
+    };
+  });
+
+  const exact = scored.filter(s => targetNorm && s.norm === targetNorm);
+  const exactWithAudience = exact.filter(s => s.audience > 0).sort((a, b) => b.audience - a.audience);
+  if (exactWithAudience.length > 0) return exactWithAudience[0].item;
+
+  if (exact.length > 0) {
+    // Exact match exists without audience (likely a stub channel) — prefer a major matching artist if present
+    const majorMatch = scored
+      .filter(s => s.audience >= 10000 && targetNorm && (s.norm.includes(targetNorm) || targetNorm.includes(s.norm) || s.idx === 0))
+      .sort((a, b) => b.audience - a.audience);
+    if (majorMatch.length > 0) return majorMatch[0].item;
+    return exact[0].item;
+  }
+
+  const top3ByAudience = scored.slice(0, 3).sort((a, b) => b.audience - a.audience);
+  return top3ByAudience[0]?.item || valid[0];
+}
+
 async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
   const { fullDiscography = false } = options;
-  const artistName = (rawArtistName || '').replace(/\s*-\s*Topic$/i, '').trim();
+  const rawStripped = (rawArtistName || '').replace(/\s*-\s*Topic$/i, '').trim();
+  const artistName = cleanArtistQueryName(rawStripped) || rawStripped;
   if (!artistName) {
     return { artistInfo: { name: '', subtitle: '', avatar: '/images/supermix.jpg', banner: '' }, allOfficialTracks: [], hasOfficialPlaylist: false };
   }
@@ -1246,47 +1316,81 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
   let hasOfficialPlaylist = false;
 
   if (yt && yt.music) {
-    try {
-      const searchRes = await yt.music.search(artistName);
-      const card = searchRes.contents?.find(c => c.type === 'MusicCardShelf');
-      let artistBrowseId = null;
+    const resolveArtistChannelOnce = async (queryStr) => {
+      const targetNorm = normalizeForCompare(queryStr);
+      let candidate = null;
 
-      if (card) {
-        const cardBrowseId = card.title?.endpoint?.payload?.browseId || card.on_tap?.payload?.browseId || null;
-        const cardSub = String(card.subtitle?.text || '').trim();
-        const isCardArtist = Boolean(cardBrowseId && (/^artist\b/i.test(cardSub) || String(cardBrowseId).startsWith('UC')));
-        if (isCardArtist) {
-          if (card.title?.text) artistInfo.name = card.title.text;
-          if (cardSub) artistInfo.subtitle = cardSub;
-          const rawThumb = card.thumbnail?.contents?.[0]?.url || card.thumbnail?.[0]?.url || '';
-          const avatarUrl = formatArtistAvatarUrl(rawThumb);
-          if (avatarUrl) {
-            artistInfo.avatar = avatarUrl;
-            artistInfo.banner = avatarUrl;
+      // Attempt A: General YouTube Music search (MusicCardShelf + MusicShelf artist scan)
+      try {
+        const searchRes = await yt.music.search(queryStr);
+        const contents = searchRes?.contents || [];
+        const card = contents.find(c => c.type === 'MusicCardShelf');
+        if (card) {
+          const cardBrowseId = card.title?.endpoint?.payload?.browseId || card.on_tap?.payload?.browseId || null;
+          const cardSub = String(card.subtitle?.text || '').trim();
+          const isCardArtist = Boolean(cardBrowseId && (/^artist\b|^artis\b/i.test(cardSub) || String(cardBrowseId).startsWith('UC')));
+          if (isCardArtist) {
+            const rawThumb = card.thumbnail?.contents?.[0]?.url || card.thumbnail?.[0]?.url || '';
+            candidate = {
+              browseId: cardBrowseId,
+              name: card.title?.text || '',
+              subtitle: cardSub,
+              avatar: formatArtistAvatarUrl(rawThumb),
+              audience: parseArtistAudienceCount(cardSub)
+            };
           }
-          artistBrowseId = cardBrowseId;
         }
+
+        if (!candidate) {
+          const artistItems = [];
+          for (const sec of contents) {
+            if (sec?.type !== 'MusicShelf' || !Array.isArray(sec.contents)) continue;
+            for (const it of sec.contents) {
+              const bid = it?.id || it?.endpoint?.payload?.browseId || '';
+              if (typeof bid === 'string' && bid.startsWith('UC')) {
+                const itNorm = normalizeForCompare(it.name || it.title?.text || it.title || '');
+                if (targetNorm && itNorm === targetNorm) {
+                  artistItems.push(it);
+                }
+              }
+            }
+          }
+          const shelfMatch = pickBestArtistSearchItem(artistItems, queryStr);
+          if (shelfMatch) {
+            const sub = shelfMatch.subtitle?.text || shelfMatch.subscribers || '';
+            const rawThumb = shelfMatch.thumbnails?.[0]?.url || shelfMatch.thumbnail?.contents?.[0]?.url || '';
+            candidate = {
+              browseId: shelfMatch.id || shelfMatch.endpoint?.payload?.browseId || null,
+              name: shelfMatch.name || shelfMatch.title?.text || shelfMatch.title || '',
+              subtitle: sub,
+              avatar: formatArtistAvatarUrl(rawThumb),
+              audience: parseArtistAudienceCount(sub)
+            };
+          }
+        }
+      } catch (genErr) {
+        console.warn('Artist general search warning:', genErr.message);
       }
 
-      // Fallback artist search if MusicCardShelf was missing or wasn't an artist card (e.g. playlist)
-      if (!artistBrowseId) {
+      // Attempt B: Dedicated artist search (runs if Attempt A failed/missed OR returned a 0-audience stub)
+      if (!candidate || candidate.audience === 0) {
         try {
-          const artistSearch = await yt.music.search(artistName, { type: 'artist' });
-          const shelf = artistSearch.contents?.find(c => Array.isArray(c.contents) && c.contents.length > 0) || artistSearch.contents?.[0];
+          const artistSearch = await yt.music.search(queryStr, { type: 'artist' });
+          const shelf = artistSearch?.contents?.find(c => Array.isArray(c.contents) && c.contents.length > 0) || artistSearch?.contents?.[0];
           const items = (shelf?.contents || []).filter(it => it && (it.id || it.endpoint?.payload?.browseId));
-          const targetNorm = normalizeForCompare(artistName);
-          const matchedItem = items.find(it => normalizeForCompare(it.name || it.title?.text || it.title || '') === targetNorm) || items[0];
+          const matchedItem = pickBestArtistSearchItem(items, queryStr);
           if (matchedItem) {
-            artistBrowseId = matchedItem.id || matchedItem.endpoint?.payload?.browseId || null;
-            const matchedName = matchedItem.name || matchedItem.title?.text || matchedItem.title || '';
-            if (matchedName) artistInfo.name = matchedName;
-            const matchedSub = matchedItem.subtitle?.text || matchedItem.subscribers || '';
-            if (matchedSub && artistInfo.subtitle === 'Artis Terverifikasi') artistInfo.subtitle = matchedSub;
-            const matchedThumb = matchedItem.thumbnails?.[0]?.url || matchedItem.thumbnail?.contents?.[0]?.url || '';
-            const avatarUrl = formatArtistAvatarUrl(matchedThumb);
-            if (avatarUrl && !artistInfo.avatar) {
-              artistInfo.avatar = avatarUrl;
-              artistInfo.banner = avatarUrl;
+            const sub = matchedItem.subtitle?.text || matchedItem.subscribers || '';
+            const rawThumb = matchedItem.thumbnails?.[0]?.url || matchedItem.thumbnail?.contents?.[0]?.url || '';
+            const fallbackCand = {
+              browseId: matchedItem.id || matchedItem.endpoint?.payload?.browseId || null,
+              name: matchedItem.name || matchedItem.title?.text || matchedItem.title || '',
+              subtitle: sub,
+              avatar: formatArtistAvatarUrl(rawThumb),
+              audience: parseArtistAudienceCount(sub)
+            };
+            if (!candidate || fallbackCand.audience > candidate.audience) {
+              candidate = fallbackCand;
             }
           }
         } catch (fallbackErr) {
@@ -1294,9 +1398,36 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
         }
       }
 
+      return candidate;
+    };
+
+    try {
+      let resolved = await resolveArtistChannelOnce(artistName);
+      if (!resolved || !resolved.browseId) {
+        await new Promise(r => setTimeout(r, 250));
+        resolved = await resolveArtistChannelOnce(artistName);
+      }
+
+      let artistBrowseId = null;
+      if (resolved && resolved.browseId) {
+        artistBrowseId = resolved.browseId;
+        if (resolved.name) artistInfo.name = resolved.name;
+        if (resolved.subtitle) artistInfo.subtitle = resolved.subtitle;
+        if (resolved.avatar) {
+          artistInfo.avatar = resolved.avatar;
+          artistInfo.banner = resolved.avatar;
+        }
+      }
+
       if (artistBrowseId) {
         try {
-          const artistChannel = await yt.music.getArtist(artistBrowseId);
+          let artistChannel = null;
+          try {
+            artistChannel = await yt.music.getArtist(artistBrowseId);
+          } catch (chanFirstErr) {
+            await new Promise(r => setTimeout(r, 250));
+            artistChannel = await yt.music.getArtist(artistBrowseId);
+          }
           if (artistChannel?.header?.title?.text && normalizeForCompare(artistInfo.name) === normalizeForCompare(artistName)) {
             artistInfo.name = artistChannel.header.title.text;
           }
@@ -1472,6 +1603,11 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
 
             // Collect official covers / channel-only songs uploaded by the artist themselves
             if (videosPl && Array.isArray(videosPl.items) && videosPl.items.length > 0) {
+              const videoOwnerAliases = Array.from(new Set(
+                [artistInfo.name, artistName, rawStripped, ...rawStripped.split(/\s*\/\s*/)]
+                  .map(s => cleanArtistQueryName(s))
+                  .filter(Boolean)
+              ));
               for (const item of videosPl.items) {
                 if (!item || !item.id) continue;
                 const rawVideoArtist = Array.isArray(item.artists) && item.artists.length > 0
@@ -1481,7 +1617,7 @@ async function fetchArtistOfficialCatalog(rawArtistName, options = {}) {
                     : (item.flex_columns?.[1]?.title?.text && !/\b(?:plays?|views?|listeners?)\b/i.test(item.flex_columns[1].title.text)
                       ? item.flex_columns[1].title.text
                       : ''));
-                if (!isStrictArtistMatch(artistInfo.name, rawVideoArtist, '')) continue;
+                if (!videoOwnerAliases.some(alias => isStrictArtistMatch(alias, rawVideoArtist, ''))) continue;
                 const mapped = mapArtistPlaylistItem(item, artistInfo);
                 if (!mapped) continue;
                 if (isLiveArtistTrack(mapped.title, mapped.album)) continue;
