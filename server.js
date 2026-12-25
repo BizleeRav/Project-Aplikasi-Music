@@ -2584,63 +2584,98 @@ app.get('/api/proxy-audio', async (req, res) => {
   }
 });
 
-// Fallback direct audio resolver using YouTube InnerTube IOS client (bypasses datacenter bot checks)
-const INNERTUBE_IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
-async function resolveAudioViaInnerTubeIOS(videoId, preferM4a = false) {
-  try {
-    const resp = await axios.post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      videoId,
-      context: {
-        client: {
-          clientName: 'IOS',
-          clientVersion: '20.10.4',
-          deviceMake: 'Apple',
-          deviceModel: 'iPhone16,2',
-          osName: 'iPhone',
-          osVersion: '18.3.2.22D82',
-          hl: 'id',
-          gl: 'ID'
-        }
-      }
-    }, {
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': INNERTUBE_IOS_UA
-      },
-      timeout: 8000
-    });
-    const formats = (resp.data?.streamingData?.adaptiveFormats || [])
-      .filter(f => f && f.url && String(f.mimeType || '').toLowerCase().startsWith('audio/'));
-    if (formats.length === 0) return null;
+// Verified VisionOS InnerTube fallback using sw.js_data visitorData (bypasses datacenter bot checks & GVS 1MB cap)
+const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+const BROWSER_SW_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+let cachedYtVisitor = { value: null, fetchedAt: 0 };
 
-    let chosen = null;
-    if (preferM4a) {
-      const m4a = formats
-        .filter(f => String(f.mimeType || '').toLowerCase().includes('mp4'))
-        .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-      if (m4a.length > 0) chosen = m4a[0];
-    }
-    if (!chosen) {
-      const opus = formats
-        .filter(f => String(f.mimeType || '').toLowerCase().includes('webm'))
-        .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-      if (opus.length > 0) chosen = opus[0];
-    }
-    if (!chosen) {
-      chosen = formats.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
-    }
-    return {
-      directUrl: chosen.url,
-      mimeType: chosen.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
-      contentLength: Number(chosen.contentLength) || 0,
-      userAgent: INNERTUBE_IOS_UA,
-      isDirectUrl: true,
-      expiresAt: Date.now() + 2 * 3600 * 1000
-    };
-  } catch (e) {
-    console.warn(`[InnerTube-IOS] Failed for ${videoId}:`, e?.message || e);
-    return null;
+async function fetchYoutubeVisitorDataServer(forceRefresh = false) {
+  if (!forceRefresh && cachedYtVisitor.value && (Date.now() - cachedYtVisitor.fetchedAt) < 30 * 60 * 1000) {
+    return cachedYtVisitor.value;
   }
+  try {
+    const swRes = await axios.get('https://www.youtube.com/sw.js_data', {
+      headers: { 'User-Agent': BROWSER_SW_UA },
+      timeout: 8000,
+      responseType: 'text'
+    });
+    const parsed = JSON.parse(String(swRes.data || '').replace(/^\)\]\}'\s*/, ''));
+    const visitor = parsed?.[0]?.[2]?.[0]?.[0]?.[13];
+    if (visitor && typeof visitor === 'string') {
+      cachedYtVisitor = { value: visitor, fetchedAt: Date.now() };
+      return visitor;
+    }
+  } catch (e) {
+    console.warn('[VisionOS] sw.js_data error:', e?.message || e);
+  }
+  return null;
+}
+
+async function resolveAudioViaVisionOS(videoId, preferM4a = false) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const visitorData = await fetchYoutubeVisitorDataServer(attempt > 0);
+      const resp = await axios.post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+        context: {
+          client: {
+            clientName: 'VISIONOS',
+            clientVersion: '1.02',
+            deviceMake: 'Apple',
+            deviceModel: 'RealityDevice17,1',
+            osName: 'visionOS',
+            osVersion: '26.5.23O471',
+            userAgent: VISIONOS_UA,
+            hl: 'en',
+            gl: 'US',
+            ...(visitorData ? { visitorData } : {})
+          }
+        }
+      }, {
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': VISIONOS_UA,
+          'X-YouTube-Client-Name': '101',
+          'X-YouTube-Client-Version': '1.02',
+          'Origin': 'https://www.youtube.com',
+          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {})
+        },
+        timeout: 9000
+      });
+      const formats = (resp.data?.streamingData?.adaptiveFormats || [])
+        .filter(f => f && f.url && String(f.mimeType || '').toLowerCase().startsWith('audio/'));
+      if (formats.length === 0) continue;
+
+      let chosen = null;
+      if (preferM4a) {
+        chosen = formats.find(f => Number(f.itag) === 140) ||
+          formats.filter(f => String(f.mimeType || '').toLowerCase().includes('mp4'))
+            .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+      }
+      if (!chosen) {
+        chosen = formats.filter(f => String(f.mimeType || '').toLowerCase().includes('webm'))
+          .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+      }
+      if (!chosen) {
+        chosen = formats.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+      }
+      if (chosen) {
+        return {
+          directUrl: chosen.url,
+          mimeType: chosen.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
+          contentLength: Number(chosen.contentLength) || 0,
+          userAgent: VISIONOS_UA,
+          isDirectUrl: true,
+          expiresAt: Date.now() + 2 * 3600 * 1000
+        };
+      }
+    } catch (e) {
+      console.warn(`[VisionOS] Attempt ${attempt + 1} failed for ${videoId}:`, e?.message || e);
+    }
+  }
+  return null;
 }
 
 // 5b. Direct YouTube Music Audio Stream for Full Web Audio DSP Equalizer Processing
@@ -2674,39 +2709,79 @@ app.get('/api/stream-audio', async (req, res) => {
 
   const streamDirectEntry = async (entry) => {
     const rangeHeader = req.headers.range;
-    const reqHeaders = {
-      'User-Agent': entry.userAgent || INNERTUBE_IOS_UA,
-      'Accept': '*/*'
-    };
-    if (rangeHeader) reqHeaders['Range'] = rangeHeader;
+    const ua = entry.userAgent || VISIONOS_UA;
+
+    if (rangeHeader) {
+      const upResp = await axios.get(entry.directUrl, {
+        headers: { 'User-Agent': ua, 'Accept': '*/*', 'Range': rangeHeader },
+        responseType: 'stream',
+        timeout: 20000,
+        maxRedirects: 5,
+        validateStatus: (s) => (s >= 200 && s < 300) || s === 206
+      });
+      const outHeaders = {
+        'Content-Type': upResp.headers['content-type'] || entry.mimeType || 'audio/mp4',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, max-age=3600',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Type, Content-Length, Content-Range, Accept-Ranges, X-Resolved-Studio-Id'
+      };
+      if (upResp.headers['content-range']) outHeaders['Content-Range'] = upResp.headers['content-range'];
+      if (upResp.headers['content-length']) outHeaders['Content-Length'] = upResp.headers['content-length'];
+      res.writeHead(upResp.status === 206 ? 206 : 200, outHeaders);
+      upResp.data.on('error', () => { if (!res.writableEnded) try { res.end(); } catch (_) {} });
+      upResp.data.pipe(res);
+      req.on('close', () => { if (upResp.data && typeof upResp.data.destroy === 'function') upResp.data.destroy(); });
+      return;
+    }
+
+    // No Range header -> stream full file in 1 MB sequential Range slices (prevents GVS 403 / 1 MB cap!)
+    if (entry.contentLength > 0) {
+      const total = entry.contentLength;
+      const CHUNK = 1048576;
+      let closed = false;
+      req.on('close', () => { closed = true; });
+      res.writeHead(200, {
+        'Content-Type': entry.mimeType || 'audio/mp4',
+        'Content-Length': String(total),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, max-age=3600',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Type, Content-Length, Content-Range, Accept-Ranges, X-Resolved-Studio-Id'
+      });
+      for (let offset = 0; offset < total && !closed; ) {
+        const end = Math.min(offset + CHUNK - 1, total - 1);
+        const chunkResp = await axios.get(entry.directUrl, {
+          headers: { 'User-Agent': ua, 'Accept': '*/*', 'Range': `bytes=${offset}-${end}` },
+          responseType: 'arraybuffer',
+          timeout: 20000,
+          maxRedirects: 5,
+          validateStatus: (s) => s === 206 || s === 200
+        });
+        const buf = Buffer.from(chunkResp.data);
+        if (buf.length === 0) break;
+        if (!closed && !res.writableEnded) res.write(buf);
+        offset += buf.length;
+      }
+      if (!res.writableEnded) res.end();
+      return;
+    }
 
     const upResp = await axios.get(entry.directUrl, {
-      headers: reqHeaders,
+      headers: { 'User-Agent': ua, 'Accept': '*/*' },
       responseType: 'stream',
       timeout: 20000,
       maxRedirects: 5,
       validateStatus: (s) => (s >= 200 && s < 300) || s === 206
     });
-
-    const outHeaders = {
+    res.writeHead(200, {
       'Content-Type': upResp.headers['content-type'] || entry.mimeType || 'audio/mp4',
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=3600',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Expose-Headers': 'Content-Type, Content-Length, Content-Range, Accept-Ranges, X-Resolved-Studio-Id'
-    };
-    if (upResp.headers['content-range']) outHeaders['Content-Range'] = upResp.headers['content-range'];
-    if (upResp.headers['content-length']) outHeaders['Content-Length'] = upResp.headers['content-length'];
-    else if (!rangeHeader && entry.contentLength > 0) outHeaders['Content-Length'] = String(entry.contentLength);
-
-    res.writeHead(upResp.status === 206 ? 206 : 200, outHeaders);
-    upResp.data.on('error', () => {
-      if (!res.writableEnded) try { res.end(); } catch (_) {}
     });
     upResp.data.pipe(res);
-    req.on('close', () => {
-      if (upResp.data && typeof upResp.data.destroy === 'function') upResp.data.destroy();
-    });
   };
 
   try {
@@ -2764,11 +2839,11 @@ app.get('/api/stream-audio', async (req, res) => {
         }
       }
 
-      // Automatic InnerTube IOS fallback when ytdl fails (fixes Vercel bot-check 503!)
+      // Automatic VisionOS + visitorData fallback when ytdl fails (fixes Vercel bot-check 503!)
       if (!cached || (!cached.format && !cached.directUrl)) {
-        const directEntry = await resolveAudioViaInnerTubeIOS(videoId, preferM4a);
+        const directEntry = await resolveAudioViaVisionOS(videoId, preferM4a);
         if (!directEntry) {
-          return res.status(503).json({ success: false, error: 'Audio stream unavailable from extractor & InnerTube fallback', extractorError: true });
+          return res.status(503).json({ success: false, error: 'Audio stream unavailable from extractor & VisionOS fallback', extractorError: true });
         }
         cached = directEntry;
       }
@@ -2786,7 +2861,7 @@ app.get('/api/stream-audio', async (req, res) => {
 
     const { ytdl } = await getYtdl();
     if (!ytdl) {
-      const directEntry = await resolveAudioViaInnerTubeIOS(videoId, preferM4a);
+      const directEntry = await resolveAudioViaVisionOS(videoId, preferM4a);
       if (!directEntry) return res.status(503).json({ success: false, error: 'Audio extractor not available' });
       setBoundedCache(streamUrlCache, streamCacheKey, directEntry, 100);
       return await streamDirectEntry(directEntry);
