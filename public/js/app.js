@@ -4,8 +4,17 @@
  */
 
 // Multi-stage thumbnail fallback: original -> i.ytimg.com webp -> i.ytimg.com jpg -> supermix.jpg
+function isAuraProfileAvatarEl(img) {
+  if (!img) return false;
+  const id = img.id || '';
+  if (id === 'top-user-avatar' || id === 'profile-preview-img' || id === 'google-active-avatar') return true;
+  if (img.classList && (img.classList.contains('ytm-avatar-circle') || img.classList.contains('profile-avatar-img'))) return true;
+  return false;
+}
+
 window.handleAuraThumbError = function (img, explicitId) {
   if (!img || img.tagName !== 'IMG') return false;
+  if (isAuraProfileAvatarEl(img)) return false;
   if (img.classList && img.classList.contains('artist-hero-avatar')) return false;
   const rawId = explicitId || img.dataset.ytId || img.closest?.('[data-track-id]')?.dataset?.trackId || '';
   const step = parseInt(img.dataset.fbStep || '0', 10);
@@ -65,6 +74,7 @@ window.setAuraThumbSrc = function (img, trackOrUrl, explicitId) {
 document.addEventListener('error', (e) => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
+  if (isAuraProfileAvatarEl(img)) return;
   if (img.classList && img.classList.contains('artist-hero-avatar')) return;
   if (img.src && img.src.endsWith('/images/supermix.jpg')) return;
   if (window.handleAuraThumbError(img)) {
@@ -180,15 +190,39 @@ class App {
       } catch (e) {}
     }
 
-    // 2. Initialize User Profile immediately
+    // 2. Initialize User Profile immediately (with Android native backup fallback so HP never resets!)
     let savedProfile = null;
     try {
       savedProfile = JSON.parse(localStorage.getItem('aurasound_user_profile') || 'null');
     } catch (e) {}
 
-    const initialName = this.currentUser?.name || savedProfile?.name || 'User';
-    const initialAvatar = this.currentUser?.avatar || savedProfile?.avatar || '/images/avatar.jpg';
-    const initialLang = this.currentUser?.lang || savedProfile?.lang || 'id';
+    const isProfileDefault = !savedProfile ||
+      ((!savedProfile.name || savedProfile.name === 'User') && (!savedProfile.avatar || savedProfile.avatar === '/images/avatar.jpg'));
+    if (isProfileDefault && window.AuraSoundAndroid && typeof window.AuraSoundAndroid.loadUserProfileBackup === 'function') {
+      try {
+        const rawBackup = window.AuraSoundAndroid.loadUserProfileBackup();
+        if (rawBackup) {
+          const parsedBackup = JSON.parse(rawBackup);
+          if (parsedBackup && (parsedBackup.name || parsedBackup.avatar)) {
+            savedProfile = parsedBackup;
+            try { localStorage.setItem('aurasound_user_profile', JSON.stringify(parsedBackup)); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    const savedNameValid = savedProfile?.name && savedProfile.name.trim() && savedProfile.name.trim() !== 'User';
+    const initialName = savedNameValid ? savedProfile.name.trim() : (this.currentUser?.name || savedProfile?.name || 'User');
+    const savedAvatarIsData = savedProfile?.avatar && String(savedProfile.avatar).startsWith('data:image/');
+    const savedAvatarIsCustom = savedProfile?.avatar && savedProfile.avatar !== '/images/avatar.jpg' && !String(savedProfile.avatar).includes('/api/user/avatar');
+    const initialAvatar = savedAvatarIsData
+      ? savedProfile.avatar
+      : (savedAvatarIsCustom
+        ? savedProfile.avatar
+        : (this.currentUser?.avatar && !String(this.currentUser.avatar).includes('/api/user/avatar')
+          ? this.currentUser.avatar
+          : (savedProfile?.avatar || this.currentUser?.avatar || '/images/avatar.jpg')));
+    const initialLang = savedProfile?.lang || this.currentUser?.lang || 'id';
 
     this.userProfile = {
       name: initialName,
@@ -610,11 +644,19 @@ class App {
       const data = await res.json();
       if (data.success && data.user) {
         this.currentUser = { ...this.currentUser, ...data.user };
+        const localNameCustom = this.userProfile?.name && this.userProfile.name.trim() && this.userProfile.name.trim() !== 'User';
+        const localAvatarIsData = this.userProfile?.avatar && String(this.userProfile.avatar).startsWith('data:image/');
+        const serverAvatarIsDeadTmp = data.user.avatar && String(data.user.avatar).includes('/api/user/avatar') && !(window.electronAPI && window.electronAPI.isElectron);
+        const resolvedName = localNameCustom ? this.userProfile.name.trim() : (data.user.name || this.userProfile?.name || 'User');
+        const resolvedAvatar = localAvatarIsData
+          ? this.userProfile.avatar
+          : ((!serverAvatarIsDeadTmp && data.user.avatar) ? data.user.avatar : (this.userProfile?.avatar || '/images/avatar.jpg'));
         this.userProfile = {
-          name: data.user.name || this.userProfile?.name || 'User',
-          avatar: data.user.avatar || this.userProfile?.avatar || '/images/avatar.jpg',
-          lang: data.user.lang || this.userProfile?.lang || 'id'
+          name: resolvedName,
+          avatar: resolvedAvatar,
+          lang: this.userProfile?.lang || data.user.lang || 'id'
         };
+        try { localStorage.setItem('aurasound_user_profile', JSON.stringify(this.userProfile)); } catch (_) {}
         if (Array.isArray(data.user.favorites)) {
           this.favorites = data.user.favorites;
           try {
@@ -1020,7 +1062,7 @@ class App {
     if (modal) modal.classList.add('active');
   }
 
-  compressAvatarImage(file, maxSize = 512) {
+  compressAvatarImage(file, maxSize = 320) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Gagal membaca file gambar'));
@@ -1045,9 +1087,7 @@ class App {
             const ctx = canvas.getContext('2d');
             if (!ctx) return resolve(rawDataUrl);
             ctx.drawImage(img, 0, 0, width, height);
-            const hasAlpha = file.type === 'image/png' || file.type === 'image/webp';
-            const outMime = hasAlpha ? 'image/png' : 'image/jpeg';
-            const compressed = canvas.toDataURL(outMime, 0.88);
+            const compressed = canvas.toDataURL('image/jpeg', 0.82);
             resolve(compressed && compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
           } catch (canvasErr) {
             resolve(rawDataUrl);
@@ -1066,12 +1106,29 @@ class App {
       saved = JSON.parse(localStorage.getItem('aurasound_user_profile') || 'null');
     } catch (e) {}
 
+    const isDefaultSaved = !saved || ((!saved.name || saved.name === 'User') && (!saved.avatar || saved.avatar === '/images/avatar.jpg'));
+    if (isDefaultSaved && window.AuraSoundAndroid && typeof window.AuraSoundAndroid.loadUserProfileBackup === 'function') {
+      try {
+        const rawBackup = window.AuraSoundAndroid.loadUserProfileBackup();
+        if (rawBackup) {
+          const parsedBackup = JSON.parse(rawBackup);
+          if (parsedBackup && (parsedBackup.name || parsedBackup.avatar)) {
+            saved = parsedBackup;
+            try { localStorage.setItem('aurasound_user_profile', JSON.stringify(parsedBackup)); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    const isDesktop = Boolean(window.electronAPI && window.electronAPI.isElectron);
     const savedAvatar = saved?.avatar;
     const currentAvatar = this.currentUser?.avatar;
     let finalAvatar = '/images/avatar.jpg';
-    if (savedAvatar && !savedAvatar.includes('unavatar.io')) {
+    if (savedAvatar && savedAvatar.startsWith('data:image/')) {
       finalAvatar = savedAvatar;
-    } else if (currentAvatar && !currentAvatar.includes('unavatar.io')) {
+    } else if (savedAvatar && savedAvatar !== '/images/avatar.jpg' && !savedAvatar.includes('unavatar.io') && (isDesktop || !savedAvatar.includes('/api/user/avatar'))) {
+      finalAvatar = savedAvatar;
+    } else if (currentAvatar && !currentAvatar.includes('unavatar.io') && (isDesktop || !currentAvatar.includes('/api/user/avatar'))) {
       finalAvatar = currentAvatar;
     } else if (savedAvatar) {
       finalAvatar = savedAvatar;
@@ -1079,9 +1136,10 @@ class App {
       finalAvatar = currentAvatar;
     }
 
-    const activeName = (this.currentUser && this.currentUser.name)
-      ? this.currentUser.name
-      : ((saved && typeof saved.name === 'string' && saved.name.trim()) ? saved.name.trim() : 'User');
+    const savedNameTrimmed = (saved && typeof saved.name === 'string') ? saved.name.trim() : '';
+    const activeName = (savedNameTrimmed && savedNameTrimmed !== 'User')
+      ? savedNameTrimmed
+      : ((this.currentUser && this.currentUser.name) ? this.currentUser.name : (savedNameTrimmed || 'User'));
 
     this.userProfile = {
       name: activeName,
@@ -1247,7 +1305,9 @@ class App {
       if (btnGoogleLogin) {
         btnGoogleLogin.title = isEn ? 'Sign in with Google Account' : 'Masuk dengan Akun Google Anda';
       }
-      setText('#google-login-btn-text', 'Masuk Google', 'Sign In');
+      if (!this.currentUser || !this.currentUser.email) {
+        setText('#google-login-btn-text', 'Masuk Google', 'Sign In');
+      }
       const btnTopMobileSearch = document.getElementById('btn-top-mobile-search');
       if (btnTopMobileSearch) {
         btnTopMobileSearch.title = isEn ? 'Search Music & Artists' : 'Cari Lagu & Artis';
@@ -2727,6 +2787,18 @@ class App {
         console.warn('Failed to save user profile:', err);
       }
 
+      // Permanent native backup on Android APK so profile never resets on WebView update/clear
+      if (window.AuraSoundAndroid && typeof window.AuraSoundAndroid.saveUserProfileBackup === 'function') {
+        try {
+          window.AuraSoundAndroid.saveUserProfileBackup(JSON.stringify({
+            name: this.userProfile.name,
+            avatar: this.userProfile.avatar,
+            lang: this.userProfile.lang,
+            updatedAt: Date.now()
+          }));
+        } catch (_) {}
+      }
+
       // Persist to Server Database
       try {
         const userKey = this.getUserKey();
@@ -2751,18 +2823,20 @@ class App {
           return res.json();
         }).then(data => {
           if (data && data.success && data.user && data.user.avatar) {
-            this.userProfile.avatar = data.user.avatar;
-            if (this.currentUser) {
-              this.currentUser.avatar = data.user.avatar;
-              try {
-                localStorage.setItem('aurasound_google_user', JSON.stringify(this.currentUser));
-              } catch (e) {}
+            const isDesktop = Boolean(window.electronAPI && window.electronAPI.isElectron);
+            const serverAv = String(data.user.avatar);
+            const localIsData = this.userProfile?.avatar && String(this.userProfile.avatar).startsWith('data:image/');
+            // On mobile/web (Vercel serverless), keep compact local data:image/ URL instead of ephemeral /tmp /api/user/avatar
+            if (isDesktop || !(localIsData && serverAv.includes('/api/user/avatar'))) {
+              this.userProfile.avatar = serverAv;
+              if (this.currentUser) {
+                this.currentUser.avatar = serverAv;
+                try { localStorage.setItem('aurasound_google_user', JSON.stringify(this.currentUser)); } catch (e) {}
+              }
+              try { localStorage.setItem('aurasound_user_profile', JSON.stringify(this.userProfile)); } catch (e) {}
+              this.syncProfileUI();
+              this.syncGoogleUI();
             }
-            try {
-              localStorage.setItem('aurasound_user_profile', JSON.stringify(this.userProfile));
-            } catch (e) {}
-            this.syncProfileUI();
-            this.syncGoogleUI();
           }
         }).catch(err => {
           console.warn('Save profile to DB warning:', err);
@@ -2842,7 +2916,7 @@ class App {
           return;
         }
         try {
-          const dataUrl = await this.compressAvatarImage(file, 512);
+          const dataUrl = await this.compressAvatarImage(file, 320);
           this.tempAvatarDataUrl = dataUrl;
           const previewImg = document.getElementById('profile-preview-img');
           if (previewImg) previewImg.src = dataUrl;
@@ -12009,7 +12083,7 @@ class App {
   }
 
   handleDownloadFromRegistry(listKey, idx) {
-    const list = this._trackRegistries?.[listKey];
+    const list = this.trackListRegistry?.[listKey];
     if (!Array.isArray(list) || !list[idx]) return;
     this.handleTrackDownloadClick(list[idx]);
   }

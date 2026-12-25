@@ -412,6 +412,18 @@ public class AndroidMediaBridge {
             activity.offlineResetFolder();
         }
     }
+
+    @JavascriptInterface
+    public void saveUserProfileBackup(String profileJson) {
+        if (activity != null) {
+            activity.saveUserProfileBackup(profileJson);
+        }
+    }
+
+    @JavascriptInterface
+    public String loadUserProfileBackup() {
+        return activity != null ? activity.loadUserProfileBackup() : "";
+    }
 }
 `);
 
@@ -2988,6 +3000,120 @@ public class MainActivity extends Activity {
         });
     }
 
+    public void saveUserProfileBackup(String profileJson) {
+        try {
+            if (profileJson == null || profileJson.isEmpty()) return;
+            File dir = getOfflineStoreDir();
+            File f = new File(dir, "profile_backup.json");
+            File tmp = new File(dir, "profile_backup.json.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(profileJson.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+            fos.close();
+            if (f.exists()) f.delete();
+            tmp.renameTo(f);
+        } catch (Exception e) {}
+    }
+
+    public String loadUserProfileBackup() {
+        try {
+            File f = new File(getOfflineStoreDir(), "profile_backup.json");
+            if (!f.exists()) return "";
+            FileInputStream fis = new FileInputStream(f);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
+            fis.close();
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String[] resolveYoutubeAudioDirectOnPhone(String videoId) {
+        HttpURLConnection conn = null;
+        try {
+            String iosUa = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+            JSONObject client = new JSONObject();
+            client.put("clientName", "IOS");
+            client.put("clientVersion", "20.10.4");
+            client.put("deviceMake", "Apple");
+            client.put("deviceModel", "iPhone16,2");
+            client.put("osName", "iPhone");
+            client.put("osVersion", "18.3.2.22D82");
+            client.put("hl", "id");
+            client.put("gl", "ID");
+            JSONObject ctx = new JSONObject();
+            ctx.put("client", client);
+            JSONObject body = new JSONObject();
+            body.put("videoId", videoId);
+            body.put("context", ctx);
+
+            URL url = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", iosUa);
+
+            byte[] outBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            OutputStream os = conn.getOutputStream();
+            os.write(outBytes);
+            os.flush();
+            os.close();
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+
+            InputStream is = conn.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+            is.close();
+
+            JSONObject resp = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+            JSONObject sd = resp.optJSONObject("streamingData");
+            if (sd == null) return null;
+            JSONArray formats = sd.optJSONArray("adaptiveFormats");
+            if (formats == null) return null;
+
+            String bestM4aUrl = null; String bestM4aMime = null; long bestM4aBr = -1L; long bestM4aLen = -1L;
+            String bestAnyUrl = null; String bestAnyMime = null; long bestAnyBr = -1L; long bestAnyLen = -1L;
+
+            for (int i = 0; i < formats.length(); i++) {
+                JSONObject f = formats.optJSONObject(i);
+                if (f == null) continue;
+                String mt = f.optString("mimeType", "").toLowerCase();
+                String fUrl = f.optString("url", "");
+                if (!mt.startsWith("audio/") || fUrl.isEmpty()) continue;
+                long br = f.optLong("bitrate", 0L);
+                long cl = -1L;
+                try { cl = Long.parseLong(f.optString("contentLength", "-1")); } catch (Exception ignore) {}
+
+                if (mt.contains("mp4") && br > bestM4aBr) {
+                    bestM4aBr = br; bestM4aUrl = fUrl; bestM4aMime = mt; bestM4aLen = cl;
+                }
+                if (br > bestAnyBr) {
+                    bestAnyBr = br; bestAnyUrl = fUrl; bestAnyMime = mt; bestAnyLen = cl;
+                }
+            }
+
+            String chosenUrl = bestM4aUrl != null ? bestM4aUrl : bestAnyUrl;
+            String chosenMime = bestM4aUrl != null ? bestM4aMime : bestAnyMime;
+            long chosenLen = bestM4aUrl != null ? bestM4aLen : bestAnyLen;
+            if (chosenUrl == null || chosenUrl.isEmpty()) return null;
+            return new String[]{ chosenUrl, chosenMime != null ? chosenMime : "audio/mp4", String.valueOf(chosenLen), iosUa };
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignore) {}
+        }
+    }
+
     public void offlineDownloadTrack(final String payloadJson) {
         offlineExecutor.execute(() -> {
             String trackId = "";
@@ -2997,11 +3123,13 @@ public class MainActivity extends Activity {
                 JSONObject payload = new JSONObject(payloadJson);
                 JSONObject track = payload.getJSONObject("track");
                 trackId = track.optString("id", "").trim();
-                String audioUrl = payload.optString("audioUrl", "").trim();
+                String trackType = track.optString("type", "youtube").trim();
+                String fallbackAudioUrl = payload.optString("audioUrl", "").trim();
+                String directSunoUrl = track.optString("audio_url", "").trim();
                 String coverUrl = payload.optString("coverUrl", "").trim();
                 JSONObject lyricsObj = payload.optJSONObject("lyrics");
 
-                if (trackId.isEmpty() || audioUrl.isEmpty()) {
+                if (trackId.isEmpty()) {
                     emitOfflineCompleteJs(trackId, false, "Data lagu tidak valid");
                     return;
                 }
@@ -3010,35 +3138,84 @@ public class MainActivity extends Activity {
                 File storeDir = getOfflineStoreDir();
                 emitOfflineProgressJs(trackId, 5);
 
-                // Follow redirects manually up to 5 hops
-                HttpURLConnection conn = null;
-                String currentUrl = audioUrl;
-                for (int hop = 0; hop < 6; hop++) {
-                    URL u = new URL(currentUrl);
-                    conn = (HttpURLConnection) u.openConnection();
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(120000);
-                    conn.setRequestProperty("User-Agent", getCleanWebViewUserAgent());
-                    int code = conn.getResponseCode();
-                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        if (loc == null || loc.isEmpty()) throw new Exception("Redirect kosong");
-                        currentUrl = new URL(u, loc).toString();
-                        continue;
+                // Resolve audio stream directly from phone's IP first (bypasses Vercel bot-check & 4.5MB limit!)
+                String resolvedUrl = fallbackAudioUrl;
+                String resolvedUa = getCleanWebViewUserAgent();
+                String forcedMime = null;
+                long forcedLen = -1L;
+                boolean usedDirectPhone = false;
+
+                if (!"suno".equalsIgnoreCase(trackType) && !"local".equalsIgnoreCase(trackType) && trackId.length() == 11) {
+                    String[] directInfo = resolveYoutubeAudioDirectOnPhone(trackId);
+                    if (directInfo != null && directInfo[0] != null && !directInfo[0].isEmpty()) {
+                        resolvedUrl = directInfo[0];
+                        forcedMime = directInfo[1];
+                        try { forcedLen = Long.parseLong(directInfo[2]); } catch (Exception ignore) {}
+                        resolvedUa = directInfo[3];
+                        usedDirectPhone = true;
                     }
-                    if (code < 200 || code >= 300) {
-                        conn.disconnect();
-                        throw new Exception("HTTP " + code);
-                    }
-                    break;
                 }
 
-                if (conn == null) throw new Exception("Gagal menyambung ke server audio");
+                if (resolvedUrl.isEmpty() && !directSunoUrl.isEmpty()) {
+                    resolvedUrl = directSunoUrl;
+                }
+                if (resolvedUrl.isEmpty()) {
+                    emitOfflineCompleteJs(trackId, false, "URL audio tidak tersedia");
+                    return;
+                }
+
+                // Helper to open URL with redirects
+                HttpURLConnection conn = null;
+                String lastErr = null;
+                String[] tryUrls = usedDirectPhone
+                    ? new String[]{ resolvedUrl, fallbackAudioUrl }
+                    : (!directSunoUrl.isEmpty() ? new String[]{ fallbackAudioUrl, directSunoUrl } : new String[]{ fallbackAudioUrl });
+
+                for (int ti = 0; ti < tryUrls.length; ti++) {
+                    String startUrl = tryUrls[ti];
+                    if (startUrl == null || startUrl.isEmpty()) continue;
+                    String currentUrl = startUrl;
+                    String useUa = (ti == 0 && usedDirectPhone) ? resolvedUa : getCleanWebViewUserAgent();
+                    HttpURLConnection candidate = null;
+                    boolean ok = false;
+                    try {
+                        for (int hop = 0; hop < 6; hop++) {
+                            URL u = new URL(currentUrl);
+                            candidate = (HttpURLConnection) u.openConnection();
+                            candidate.setInstanceFollowRedirects(false);
+                            candidate.setConnectTimeout(15000);
+                            candidate.setReadTimeout(120000);
+                            candidate.setRequestProperty("User-Agent", useUa);
+                            int code = candidate.getResponseCode();
+                            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                String loc = candidate.getHeaderField("Location");
+                                candidate.disconnect();
+                                if (loc == null || loc.isEmpty()) throw new Exception("Redirect kosong");
+                                currentUrl = new URL(u, loc).toString();
+                                continue;
+                            }
+                            if (code < 200 || code >= 300) {
+                                candidate.disconnect();
+                                throw new Exception("HTTP " + code);
+                            }
+                            ok = true;
+                            break;
+                        }
+                    } catch (Exception ce) {
+                        lastErr = ce.getMessage();
+                        if (candidate != null) try { candidate.disconnect(); } catch (Exception ignore) {}
+                        candidate = null;
+                    }
+                    if (ok && candidate != null) {
+                        conn = candidate;
+                        break;
+                    }
+                }
+
+                if (conn == null) throw new Exception(lastErr != null ? ("Gagal unduh: " + lastErr) : "Gagal menyambung ke server audio");
 
                 String ct = conn.getContentType();
-                if (ct == null) ct = "";
+                if (ct == null || ct.isEmpty()) ct = (forcedMime != null ? forcedMime : "");
                 String ctLow = ct.toLowerCase();
                 String ext = ".m4a";
                 String mime = "audio/mp4";
@@ -3046,10 +3223,10 @@ public class MainActivity extends Activity {
                 else if (ctLow.contains("mpeg") || ctLow.contains("mp3")) { ext = ".mp3"; mime = "audio/mpeg"; }
                 else if (ctLow.contains("ogg")) { ext = ".ogg"; mime = "audio/ogg"; }
 
-                long contentLen = -1L;
+                long contentLen = forcedLen > 0 ? forcedLen : -1L;
                 try {
-                    if (Build.VERSION.SDK_INT >= 24) contentLen = conn.getContentLengthLong();
-                    else contentLen = conn.getContentLength();
+                    long hdrLen = (Build.VERSION.SDK_INT >= 24) ? conn.getContentLengthLong() : conn.getContentLength();
+                    if (hdrLen > 0) contentLen = hdrLen;
                 } catch (Exception e) {}
 
                 String cleanTitle = sanitizeOfflineFileName(track.optString("title", "AuraSound Track"));

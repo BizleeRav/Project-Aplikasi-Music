@@ -652,6 +652,7 @@
         isOfficial: Boolean(track.isOfficial),
         tag: track.tag || '',
         isSpotify: Boolean(track.isSpotify),
+        audio_url: track.audio_url || '',
         thumbnail: (track.thumbnail && !String(track.thumbnail).includes('/__offline/'))
           ? track.thumbnail
           : (track.originalThumbnail || '')

@@ -2584,6 +2584,65 @@ app.get('/api/proxy-audio', async (req, res) => {
   }
 });
 
+// Fallback direct audio resolver using YouTube InnerTube IOS client (bypasses datacenter bot checks)
+const INNERTUBE_IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+async function resolveAudioViaInnerTubeIOS(videoId, preferM4a = false) {
+  try {
+    const resp = await axios.post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      videoId,
+      context: {
+        client: {
+          clientName: 'IOS',
+          clientVersion: '20.10.4',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.3.2.22D82',
+          hl: 'id',
+          gl: 'ID'
+        }
+      }
+    }, {
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': INNERTUBE_IOS_UA
+      },
+      timeout: 8000
+    });
+    const formats = (resp.data?.streamingData?.adaptiveFormats || [])
+      .filter(f => f && f.url && String(f.mimeType || '').toLowerCase().startsWith('audio/'));
+    if (formats.length === 0) return null;
+
+    let chosen = null;
+    if (preferM4a) {
+      const m4a = formats
+        .filter(f => String(f.mimeType || '').toLowerCase().includes('mp4'))
+        .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+      if (m4a.length > 0) chosen = m4a[0];
+    }
+    if (!chosen) {
+      const opus = formats
+        .filter(f => String(f.mimeType || '').toLowerCase().includes('webm'))
+        .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+      if (opus.length > 0) chosen = opus[0];
+    }
+    if (!chosen) {
+      chosen = formats.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+    }
+    return {
+      directUrl: chosen.url,
+      mimeType: chosen.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
+      contentLength: Number(chosen.contentLength) || 0,
+      userAgent: INNERTUBE_IOS_UA,
+      isDirectUrl: true,
+      expiresAt: Date.now() + 2 * 3600 * 1000
+    };
+  } catch (e) {
+    console.warn(`[InnerTube-IOS] Failed for ${videoId}:`, e?.message || e);
+    return null;
+  }
+}
+
 // 5b. Direct YouTube Music Audio Stream for Full Web Audio DSP Equalizer Processing
 app.get('/api/stream-audio', async (req, res) => {
   let videoId = req.query.id;
@@ -2610,66 +2669,127 @@ app.get('/api/stream-audio', async (req, res) => {
     } catch (e) {}
   }
 
+  const preferM4a = String(req.query.format || '').toLowerCase() === 'm4a';
+  const streamCacheKey = preferM4a ? `${videoId}:m4a` : videoId;
+
+  const streamDirectEntry = async (entry) => {
+    const rangeHeader = req.headers.range;
+    const reqHeaders = {
+      'User-Agent': entry.userAgent || INNERTUBE_IOS_UA,
+      'Accept': '*/*'
+    };
+    if (rangeHeader) reqHeaders['Range'] = rangeHeader;
+
+    const upResp = await axios.get(entry.directUrl, {
+      headers: reqHeaders,
+      responseType: 'stream',
+      timeout: 20000,
+      maxRedirects: 5,
+      validateStatus: (s) => (s >= 200 && s < 300) || s === 206
+    });
+
+    const outHeaders = {
+      'Content-Type': upResp.headers['content-type'] || entry.mimeType || 'audio/mp4',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=3600',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Type, Content-Length, Content-Range, Accept-Ranges, X-Resolved-Studio-Id'
+    };
+    if (upResp.headers['content-range']) outHeaders['Content-Range'] = upResp.headers['content-range'];
+    if (upResp.headers['content-length']) outHeaders['Content-Length'] = upResp.headers['content-length'];
+    else if (!rangeHeader && entry.contentLength > 0) outHeaders['Content-Length'] = String(entry.contentLength);
+
+    res.writeHead(upResp.status === 206 ? 206 : 200, outHeaders);
+    upResp.data.on('error', () => {
+      if (!res.writableEnded) try { res.end(); } catch (_) {}
+    });
+    upResp.data.pipe(res);
+    req.on('close', () => {
+      if (upResp.data && typeof upResp.data.destroy === 'function') upResp.data.destroy();
+    });
+  };
+
   try {
-    const preferM4a = String(req.query.format || '').toLowerCase() === 'm4a';
-    const streamCacheKey = preferM4a ? `${videoId}:m4a` : videoId;
     let cached = streamUrlCache.get(streamCacheKey);
-    const { ytdl, chooseFormat } = await getYtdl();
-    if (!ytdl) {
-      return res.status(503).json({ success: false, error: 'Audio extractor not available on this server' });
+    if (cached && Date.now() <= cached.expiresAt && cached.isDirectUrl && cached.directUrl) {
+      return await streamDirectEntry(cached);
     }
 
-    if (!cached || Date.now() > cached.expiresAt || !cached.format) {
-      const info = await ytdl.getInfo(videoId);
-      let format;
+    if (!cached || Date.now() > cached.expiresAt || (!cached.format && !cached.directUrl)) {
+      let ytdlInfo = null;
+      let ytdlMod = null;
+      let chooseFormatFn = null;
       try {
-        // Prioritize highest-bitrate Opus (WebM) audio-only for streaming (20-30% smaller, MSE-compatible),
-        // or M4A/AAC when explicitly requested for offline download compatibility.
-        const audioOnlyFormats = (info.formats || []).filter(f => f.hasAudio && !f.hasVideo);
-        if (preferM4a) {
-          const m4aFormats = audioOnlyFormats
-            .filter(f => {
-              const mt = (f.mimeType || '').toLowerCase();
-              return mt.includes('mp4') || mt.includes('m4a') || (f.container || '').toLowerCase() === 'm4a';
-            })
-            .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
-          if (m4aFormats.length > 0) {
-            format = m4aFormats[0];
-          }
+        const y = await getYtdl();
+        ytdlMod = y.ytdl;
+        chooseFormatFn = y.chooseFormat;
+        if (ytdlMod) {
+          ytdlInfo = await ytdlMod.getInfo(videoId);
         }
-        if (!format) {
-          const opusFormats = audioOnlyFormats
-            .filter(f => (f.mimeType || '').toLowerCase().includes('webm') || (f.codecs || '').toLowerCase().includes('opus'))
-            .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
-          if (opusFormats.length > 0) {
-            format = opusFormats[0];
-          } else {
-            format = chooseFormat ? chooseFormat(info.formats, { filter: f => f.hasAudio && !f.hasVideo, quality: 'highestaudio' }) : null;
-          }
-        }
-      } catch (e) {
+      } catch (ytErr) {
+        console.warn(`[Stream-Audio] ytdl failed for ${videoId} (${ytErr.message}), trying InnerTube IOS fallback...`);
+      }
+
+      if (ytdlInfo && ytdlMod) {
+        let format;
         try {
-          format = chooseFormat(info.formats, { filter: 'audioonly' });
-        } catch (e2) {
-          format = (info.formats || []).find(f => f.hasAudio);
+          const audioOnlyFormats = (ytdlInfo.formats || []).filter(f => f.hasAudio && !f.hasVideo);
+          if (preferM4a) {
+            const m4aFormats = audioOnlyFormats
+              .filter(f => {
+                const mt = (f.mimeType || '').toLowerCase();
+                return mt.includes('mp4') || mt.includes('m4a') || (f.container || '').toLowerCase() === 'm4a';
+              })
+              .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
+            if (m4aFormats.length > 0) format = m4aFormats[0];
+          }
+          if (!format) {
+            const opusFormats = audioOnlyFormats
+              .filter(f => (f.mimeType || '').toLowerCase().includes('webm') || (f.codecs || '').toLowerCase().includes('opus'))
+              .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
+            if (opusFormats.length > 0) format = opusFormats[0];
+            else format = chooseFormatFn ? chooseFormatFn(ytdlInfo.formats, { filter: f => f.hasAudio && !f.hasVideo, quality: 'highestaudio' }) : null;
+          }
+        } catch (e) {
+          try { format = chooseFormatFn(ytdlInfo.formats, { filter: 'audioonly' }); }
+          catch (e2) { format = (ytdlInfo.formats || []).find(f => f.hasAudio); }
+        }
+        if (format) {
+          cached = {
+            format,
+            mimeType: format.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
+            contentLength: Number(format.contentLength) || 0,
+            expiresAt: Date.now() + 3 * 3600 * 1000
+          };
         }
       }
 
-      if (!format) {
-        return res.status(404).json({ success: false, error: 'Audio stream format not available' });
+      // Automatic InnerTube IOS fallback when ytdl fails (fixes Vercel bot-check 503!)
+      if (!cached || (!cached.format && !cached.directUrl)) {
+        const directEntry = await resolveAudioViaInnerTubeIOS(videoId, preferM4a);
+        if (!directEntry) {
+          return res.status(503).json({ success: false, error: 'Audio stream unavailable from extractor & InnerTube fallback', extractorError: true });
+        }
+        cached = directEntry;
       }
 
-      cached = {
-        format,
-        mimeType: format.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
-        contentLength: Number(format.contentLength) || 0,
-        expiresAt: Date.now() + 3 * 3600 * 1000 // 3 hours cache
-      };
       const nowMs = Date.now();
       for (const [k, v] of streamUrlCache.entries()) {
         if (!v || nowMs > v.expiresAt) streamUrlCache.delete(k);
       }
       setBoundedCache(streamUrlCache, streamCacheKey, cached, 100);
+    }
+
+    if (cached.isDirectUrl && cached.directUrl) {
+      return await streamDirectEntry(cached);
+    }
+
+    const { ytdl } = await getYtdl();
+    if (!ytdl) {
+      const directEntry = await resolveAudioViaInnerTubeIOS(videoId, preferM4a);
+      if (!directEntry) return res.status(503).json({ success: false, error: 'Audio extractor not available' });
+      setBoundedCache(streamUrlCache, streamCacheKey, directEntry, 100);
+      return await streamDirectEntry(directEntry);
     }
 
     const rangeHeader = req.headers.range;
@@ -3132,8 +3252,8 @@ app.post('/api/user/profile', (req, res) => {
     }
     let { name, avatar, lang, tasteProfile } = req.body;
 
-    // If an image was uploaded as Base64, save it permanently to local disk (skip ephemeral /tmp rewrite on serverless when compact)
-    if (avatar && typeof avatar === 'string' && avatar.startsWith('data:image/') && !(IS_SERVERLESS && avatar.length <= 450000)) {
+    // If an image was uploaded as Base64, save it permanently to local disk (NEVER rewrite to ephemeral /tmp on Vercel serverless!)
+    if (!IS_SERVERLESS && avatar && typeof avatar === 'string' && avatar.startsWith('data:image/')) {
       try {
         const matches = avatar.match(/^data:(image\/[a-zA-Z0-9.+_-]+);base64,(.+)$/i);
         if (matches && matches.length === 3) {

@@ -1,13 +1,13 @@
 {
-  "version": "1.3.30",
+  "version": "1.3.31",
   "desktop": {
-    "version": "1.1.56",
+    "version": "1.1.57",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Music"
   },
   "android": {
-    "versionCode": 34,
-    "versionName": "1.3.30",
+    "versionCode": 35,
+    "versionName": "1.3.31",
     "apkUrl": "https://project-aplikasi-music.vercel.app/download/AuraSound.apk",
-    "notes": "Update v1.3.30: Mode Offline lengkap (buka aplikasi tanpa internet, Tab & Shortcut Offline, tombol Download 1-klik + pilih folder HP/Laptop, audio + cover + lirik sinkron) serta proteksi Suno AI on-demand hemat RAM & anti-logout saat offline."
+    "notes": "Fix v1.3.31: Perbaikan download lagu offline langsung dari HP (bebas error 503 bot-check Vercel) & tombol download di baris lagu, serta perbaikan foto profil & nama agar permanen tidak kereset."
   }
 }
