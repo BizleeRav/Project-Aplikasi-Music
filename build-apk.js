@@ -51,6 +51,32 @@ if (fs.existsSync(iconSrc)) {
   fs.copyFileSync(iconSrc, path.join(BUILD_DIR, 'res', 'mipmap-xxhdpi', 'ic_launcher.png'));
 }
 
+// 2b. Bundle Core App Shell UI ONLY into assets/ (excludes large promo images in public/images/ and public/download/)
+const ASSETS_DIR = path.join(BUILD_DIR, 'assets');
+fs.mkdirSync(path.join(ASSETS_DIR, 'css'), { recursive: true });
+fs.mkdirSync(path.join(ASSETS_DIR, 'js'), { recursive: true });
+fs.mkdirSync(path.join(ASSETS_DIR, 'icons'), { recursive: true });
+
+const copyIfExists = (src, dst) => {
+  if (fs.existsSync(src)) fs.copyFileSync(src, dst);
+};
+copyIfExists(path.join(PROJECT_ROOT, 'public', 'index.html'), path.join(ASSETS_DIR, 'index.html'));
+copyIfExists(path.join(PROJECT_ROOT, 'public', 'manifest.json'), path.join(ASSETS_DIR, 'manifest.json'));
+copyIfExists(path.join(PROJECT_ROOT, 'public', 'icons', 'icon.svg'), path.join(ASSETS_DIR, 'icons', 'icon.svg'));
+copyIfExists(path.join(PROJECT_ROOT, 'public', 'icons', 'icon-180.png'), path.join(ASSETS_DIR, 'icons', 'icon-180.png'));
+
+for (const sub of ['css', 'js']) {
+  const srcDir = path.join(PROJECT_ROOT, 'public', sub);
+  if (fs.existsSync(srcDir)) {
+    for (const f of fs.readdirSync(srcDir)) {
+      const srcFile = path.join(srcDir, f);
+      if (fs.statSync(srcFile).isFile()) {
+        fs.copyFileSync(srcFile, path.join(ASSETS_DIR, sub, f));
+      }
+    }
+  }
+}
+
 // 3. Buat strings.xml
 fs.writeFileSync(path.join(BUILD_DIR, 'res', 'values', 'strings.xml'), `<?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -335,6 +361,57 @@ public class AndroidMediaBridge {
             activity.setNativeDspBypass(bypass);
         }
     }
+
+    @JavascriptInterface
+    public boolean isDeviceOnline() {
+        return activity != null && activity.isNetworkAvailable();
+    }
+
+    @JavascriptInterface
+    public String offlineListJson() {
+        return activity != null ? activity.offlineListJson() : "{\\"tracks\\":[],\\"totalBytes\\":0}";
+    }
+
+    @JavascriptInterface
+    public String offlineGetLyricsJson(String trackId) {
+        return activity != null ? activity.offlineGetLyricsJson(trackId) : "";
+    }
+
+    @JavascriptInterface
+    public void offlineDownloadTrack(String payloadJson) {
+        if (activity != null) {
+            activity.offlineDownloadTrack(payloadJson);
+        }
+    }
+
+    @JavascriptInterface
+    public boolean offlineDeleteTrack(String trackId) {
+        return activity != null && activity.offlineDeleteTrack(trackId);
+    }
+
+    @JavascriptInterface
+    public boolean offlineDeleteAll() {
+        return activity != null && activity.offlineDeleteAll();
+    }
+
+    @JavascriptInterface
+    public String offlineGetFolderInfoJson() {
+        return activity != null ? activity.offlineGetFolderInfoJson() : "{}";
+    }
+
+    @JavascriptInterface
+    public void offlinePickFolder() {
+        if (activity != null) {
+            activity.offlinePickFolder();
+        }
+    }
+
+    @JavascriptInterface
+    public void offlineResetFolder() {
+        if (activity != null) {
+            activity.offlineResetFolder();
+        }
+    }
 }
 `);
 
@@ -360,6 +437,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -644,14 +722,28 @@ public class MediaPlaybackService extends Service {
         new Thread(() -> {
             Bitmap bitmap = null;
             try {
-                URL url = new URL(urlStr);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                conn.setDoInput(true);
-                conn.connect();
-                InputStream is = conn.getInputStream();
-                Bitmap raw = BitmapFactory.decodeStream(is);
+                Bitmap raw = null;
+                if (urlStr != null && urlStr.contains("/__offline/cover/")) {
+                    int idx = urlStr.indexOf("/__offline/cover/") + "/__offline/cover/".length();
+                    String idPart = urlStr.substring(idx);
+                    int qIdx = idPart.indexOf('?');
+                    if (qIdx >= 0) idPart = idPart.substring(0, qIdx);
+                    String safeId = android.net.Uri.decode(idPart).replaceAll("[^a-zA-Z0-9_-]", "_");
+                    if (safeId.length() > 80) safeId = safeId.substring(0, 80);
+                    File coverFile = new File(new File(getExternalFilesDir(null), "offline_store/covers"), safeId + ".jpg");
+                    if (coverFile.exists()) {
+                        raw = BitmapFactory.decodeFile(coverFile.getAbsolutePath());
+                    }
+                } else {
+                    URL url = new URL(urlStr);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    conn.setDoInput(true);
+                    conn.connect();
+                    InputStream is = conn.getInputStream();
+                    raw = BitmapFactory.decodeStream(is);
+                }
                 if (raw != null) {
                     int maxDim = 384;
                     int w = raw.getWidth();
@@ -834,6 +926,10 @@ import android.media.audiofx.Equalizer;
 import android.media.audiofx.Virtualizer;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -841,6 +937,27 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -891,6 +1008,9 @@ public class MainActivity extends Activity {
     private WebView loginWebView;
     private boolean isCapturingSunoToken = false;
     private static final int FILE_CHOOSER_REQUEST_CODE = 2001;
+    private static final int OFFLINE_FOLDER_REQUEST_CODE = 2002;
+    private final ExecutorService offlineExecutor = Executors.newFixedThreadPool(2);
+    private final Object offlineIndexLock = new Object();
     private ValueCallback<Uri[]> filePathCallback;
     private BackgroundAudioWebView genWebView;
     private FrameLayout warmWebViewContainer;
@@ -995,7 +1115,7 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setCacheMode(isNetworkAvailable() ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
         settings.setOffscreenPreRaster(true);
         settings.setEnableSmoothTransition(true);
 
@@ -1103,9 +1223,53 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request == null || request.getUrl() == null) {
+                    return super.shouldInterceptRequest(view, request);
+                }
+                Uri uri = request.getUrl();
+                String host = uri.getHost() != null ? uri.getHost() : "";
+                String path = uri.getPath() != null ? uri.getPath() : "";
+
+                // 1. Serve native offline audio (same-origin + CORS + HTTP 206 Range for smooth seek & DSP Equalizer!)
+                if (host.equals("project-aplikasi-music.vercel.app") && path.startsWith("/__offline/audio/")) {
+                    String trackId = Uri.decode(path.substring("/__offline/audio/".length()));
+                    WebResourceResponse audioResp = serveOfflineAudio(trackId, request.getRequestHeaders());
+                    if (audioResp != null) return audioResp;
+                }
+
+                // 2. Serve native offline cover art
+                if (host.equals("project-aplikasi-music.vercel.app") && path.startsWith("/__offline/cover/")) {
+                    String trackId = Uri.decode(path.substring("/__offline/cover/".length()));
+                    WebResourceResponse coverResp = serveOfflineCover(trackId);
+                    if (coverResp != null) return coverResp;
+                }
+
+                // 3. Offline App Shell fallback (same-origin: keeps localStorage, Google & Suno accounts intact!)
+                if (!isNetworkAvailable() && host.equals("project-aplikasi-music.vercel.app")) {
+                    if (!path.startsWith("/api/") && !path.startsWith("/__offline/")) {
+                        String assetPath = (path.isEmpty() || path.equals("/")) ? "index.html" : (path.startsWith("/") ? path.substring(1) : path);
+                        WebResourceResponse assetResp = serveBundledAsset(assetPath);
+                        if (assetResp != null) return assetResp;
+                        // SPA fallback to bundled index.html only for document requests
+                        if (!assetPath.contains(".")) {
+                            WebResourceResponse idxResp = serveBundledAsset("index.html");
+                            if (idxResp != null) return idxResp;
+                        }
+                    }
+                }
+
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request.isForMainFrame()) {
+                    // Never overwrite the app with an error screen if bundled offline assets are available!
+                    if (hasBundledIndexAsset()) {
+                        return;
+                    }
                     String errorHtml = "<html><body style=\\"background:#070a12; color:#fff; font-family:sans-serif; text-align:center; padding:40px 20px;\\">"
                         + "<h2 style=\\"color:#10b981;\\">AuraSound Music Hub</h2>"
                         + "<p style=\\"color:#94a3b8; font-size:14px;\\">Sedang menyambungkan ke server...</p>"
@@ -2551,8 +2715,13 @@ public class MainActivity extends Activity {
     }
 
     private void refreshSunoTokenSilently() {
+        // Zero background Suno refresh when offline or when Suno generator is inactive!
+        if (!isNetworkAvailable() || genWebView == null) {
+            return;
+        }
         runOnUiThread(() -> {
             try {
+                if (genWebView == null || !isNetworkAvailable()) return;
                 String tok = extractSessionCookieFromManager();
                 if (tok != null && tok.length() > 20 && !tok.equals(getSunoToken())) {
                     saveSunoToken(tok);
@@ -2560,6 +2729,689 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception e) {}
         });
+    }
+
+    // ============================================================
+    // NATIVE OFFLINE MODE STORAGE, STREAMING & SAF FOLDER PICKER
+    // ============================================================
+    public boolean isNetworkAvailable() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network nw = cm.getActiveNetwork();
+                if (nw == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                NetworkInfo ni = cm.getActiveNetworkInfo();
+                return ni != null && ni.isConnected();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean hasBundledIndexAsset() {
+        try {
+            InputStream is = getAssets().open("index.html");
+            is.close();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private WebResourceResponse serveBundledAsset(String assetPath) {
+        try {
+            InputStream is = getAssets().open(assetPath);
+            String mime = "application/octet-stream";
+            String encoding = null;
+            String low = assetPath.toLowerCase();
+            if (low.endsWith(".html")) { mime = "text/html"; encoding = "UTF-8"; }
+            else if (low.endsWith(".css")) { mime = "text/css"; encoding = "UTF-8"; }
+            else if (low.endsWith(".js")) { mime = "application/javascript"; encoding = "UTF-8"; }
+            else if (low.endsWith(".json")) { mime = "application/json"; encoding = "UTF-8"; }
+            else if (low.endsWith(".svg")) { mime = "image/svg+xml"; encoding = "UTF-8"; }
+            else if (low.endsWith(".png")) { mime = "image/png"; }
+            else if (low.endsWith(".jpg") || low.endsWith(".jpeg")) { mime = "image/jpeg"; }
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", "no-store");
+            return new WebResourceResponse(mime, encoding, 200, "OK", headers, is);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private File getOfflineStoreDir() {
+        File base = new File(getExternalFilesDir(null), "offline_store");
+        File audio = new File(base, "audio");
+        File covers = new File(base, "covers");
+        File lyrics = new File(base, "lyrics");
+        if (!base.exists()) base.mkdirs();
+        if (!audio.exists()) audio.mkdirs();
+        if (!covers.exists()) covers.mkdirs();
+        if (!lyrics.exists()) lyrics.mkdirs();
+        return base;
+    }
+
+    private String sanitizeOfflineId(String id) {
+        if (id == null) return "track";
+        String clean = id.replaceAll("[^a-zA-Z0-9_-]", "_");
+        return clean.length() > 80 ? clean.substring(0, 80) : (clean.isEmpty() ? "track" : clean);
+    }
+
+    private String sanitizeOfflineFileName(String name) {
+        if (name == null) return "AuraSound Track";
+        String clean = name.replaceAll("[<>:\\"/\\\\\\\\|?*\\\\x00-\\\\x1F]", " ").replaceAll("\\\\s+", " ").trim();
+        if (clean.length() > 70) clean = clean.substring(0, 70).trim();
+        return clean.isEmpty() ? "AuraSound Track" : clean;
+    }
+
+    private JSONArray readOfflineIndexLocked() {
+        try {
+            File f = new File(getOfflineStoreDir(), "index.json");
+            if (!f.exists()) return new JSONArray();
+            FileInputStream fis = new FileInputStream(f);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
+            fis.close();
+            String s = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            return new JSONArray(s);
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void writeOfflineIndexLocked(JSONArray arr) {
+        try {
+            File dir = getOfflineStoreDir();
+            File f = new File(dir, "index.json");
+            File tmp = new File(dir, "index.json.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+            fos.close();
+            if (f.exists()) f.delete();
+            tmp.renameTo(f);
+        } catch (Exception e) {}
+    }
+
+    private boolean isOfflineEntryReadable(JSONObject entry) {
+        try {
+            String uriStr = entry.optString("audioUri", "");
+            String pathStr = entry.optString("audioPath", "");
+            if (uriStr.startsWith("content://")) {
+                ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(Uri.parse(uriStr), "r");
+                if (pfd != null) {
+                    boolean ok = pfd.getStatSize() != 0;
+                    pfd.close();
+                    return ok;
+                }
+                return false;
+            }
+            if (!pathStr.isEmpty()) {
+                File f = new File(pathStr);
+                return f.exists() && f.length() > 0;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
+    public String offlineGetFolderInfoJson() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("aurasound_prefs", Context.MODE_PRIVATE);
+            String treeUri = prefs.getString("offline_tree_uri", "");
+            String label = prefs.getString("offline_tree_label", "");
+            boolean isCustom = treeUri != null && !treeUri.isEmpty();
+            String defaultLabel = "Penyimpanan Aplikasi (Default)";
+            JSONObject obj = new JSONObject();
+            obj.put("isDefault", !isCustom);
+            obj.put("defaultLabel", defaultLabel);
+            obj.put("label", isCustom && !label.isEmpty() ? label : defaultLabel);
+            obj.put("treeUri", treeUri != null ? treeUri : "");
+            return obj.toString();
+        } catch (Exception e) {
+            return "{\\"isDefault\\":true,\\"label\\":\\"Penyimpanan Aplikasi (Default)\\"}";
+        }
+    }
+
+    public void offlinePickFolder() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                startActivityForResult(intent, OFFLINE_FOLDER_REQUEST_CODE);
+            } catch (Exception e) {
+                Toast.makeText(this, "Tidak bisa membuka pemilih folder: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    public void offlineResetFolder() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("aurasound_prefs", Context.MODE_PRIVATE);
+            prefs.edit().remove("offline_tree_uri").remove("offline_tree_label").apply();
+        } catch (Exception e) {}
+    }
+
+    private String formatTreeUriLabel(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId != null && docId.contains(":")) {
+                String[] parts = docId.split(":", 2);
+                String vol = "primary".equalsIgnoreCase(parts[0]) ? "Memori HP" : parts[0];
+                return parts[1].isEmpty() ? vol : (vol + "/" + parts[1]);
+            }
+            return docId != null ? docId : treeUri.getLastPathSegment();
+        } catch (Exception e) {
+            return "Folder Pilihan";
+        }
+    }
+
+    public String offlineListJson() {
+        try {
+            JSONArray valid = new JSONArray();
+            long totalBytes = 0L;
+            boolean dirty = false;
+            synchronized (offlineIndexLock) {
+                JSONArray items = readOfflineIndexLocked();
+                File coversDir = new File(getOfflineStoreDir(), "covers");
+                File lyricsDir = new File(getOfflineStoreDir(), "lyrics");
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) { dirty = true; continue; }
+                    if (!isOfflineEntryReadable(item)) { dirty = true; continue; }
+                    String safeId = sanitizeOfflineId(item.optString("id", ""));
+                    item.put("hasCover", new File(coversDir, safeId + ".jpg").exists());
+                    item.put("hasLyrics", new File(lyricsDir, safeId + ".json").exists());
+                    totalBytes += item.optLong("size", 0L);
+                    valid.put(item);
+                }
+                if (dirty) writeOfflineIndexLocked(valid);
+            }
+            SharedPreferences prefs = getSharedPreferences("aurasound_prefs", Context.MODE_PRIVATE);
+            String treeUri = prefs.getString("offline_tree_uri", "");
+            String label = prefs.getString("offline_tree_label", "");
+            boolean isCustom = treeUri != null && !treeUri.isEmpty();
+
+            JSONObject resp = new JSONObject();
+            resp.put("tracks", valid);
+            resp.put("totalBytes", totalBytes);
+            resp.put("isCustomFolder", isCustom);
+            resp.put("defaultLabel", "Penyimpanan Aplikasi (Default)");
+            resp.put("folderLabel", isCustom && !label.isEmpty() ? label : "Penyimpanan Aplikasi (Default)");
+            return resp.toString();
+        } catch (Exception e) {
+            return "{\\"tracks\\":[],\\"totalBytes\\":0}";
+        }
+    }
+
+    public String offlineGetLyricsJson(String trackId) {
+        try {
+            String safeId = sanitizeOfflineId(trackId);
+            File f = new File(new File(getOfflineStoreDir(), "lyrics"), safeId + ".json");
+            if (!f.exists()) return "";
+            FileInputStream fis = new FileInputStream(f);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) != -1) bos.write(buf, 0, n);
+            fis.close();
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void emitOfflineProgressJs(final String trackId, final int pct) {
+        final String safeId = trackId.replace("'", "");
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript("if(window.__onAndroidOfflineProgress) window.__onAndroidOfflineProgress('" + safeId + "', " + pct + ");", null);
+            }
+        });
+    }
+
+    private void emitOfflineCompleteJs(final String trackId, final boolean ok, final String payloadOrErr) {
+        final String safeId = trackId.replace("'", "");
+        final String safePayload = JSONObject.quote(payloadOrErr != null ? payloadOrErr : "");
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript("if(window.__onAndroidOfflineComplete) window.__onAndroidOfflineComplete('" + safeId + "', " + ok + ", " + safePayload + ");", null);
+            }
+        });
+    }
+
+    public void offlineDownloadTrack(final String payloadJson) {
+        offlineExecutor.execute(() -> {
+            String trackId = "";
+            File tempLocalAudio = null;
+            Uri createdSafUri = null;
+            try {
+                JSONObject payload = new JSONObject(payloadJson);
+                JSONObject track = payload.getJSONObject("track");
+                trackId = track.optString("id", "").trim();
+                String audioUrl = payload.optString("audioUrl", "").trim();
+                String coverUrl = payload.optString("coverUrl", "").trim();
+                JSONObject lyricsObj = payload.optJSONObject("lyrics");
+
+                if (trackId.isEmpty() || audioUrl.isEmpty()) {
+                    emitOfflineCompleteJs(trackId, false, "Data lagu tidak valid");
+                    return;
+                }
+
+                String safeId = sanitizeOfflineId(trackId);
+                File storeDir = getOfflineStoreDir();
+                emitOfflineProgressJs(trackId, 5);
+
+                // Follow redirects manually up to 5 hops
+                HttpURLConnection conn = null;
+                String currentUrl = audioUrl;
+                for (int hop = 0; hop < 6; hop++) {
+                    URL u = new URL(currentUrl);
+                    conn = (HttpURLConnection) u.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(120000);
+                    conn.setRequestProperty("User-Agent", getCleanWebViewUserAgent());
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.isEmpty()) throw new Exception("Redirect kosong");
+                        currentUrl = new URL(u, loc).toString();
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        conn.disconnect();
+                        throw new Exception("HTTP " + code);
+                    }
+                    break;
+                }
+
+                if (conn == null) throw new Exception("Gagal menyambung ke server audio");
+
+                String ct = conn.getContentType();
+                if (ct == null) ct = "";
+                String ctLow = ct.toLowerCase();
+                String ext = ".m4a";
+                String mime = "audio/mp4";
+                if (ctLow.contains("webm")) { ext = ".webm"; mime = "audio/webm"; }
+                else if (ctLow.contains("mpeg") || ctLow.contains("mp3")) { ext = ".mp3"; mime = "audio/mpeg"; }
+                else if (ctLow.contains("ogg")) { ext = ".ogg"; mime = "audio/ogg"; }
+
+                long contentLen = -1L;
+                try {
+                    if (Build.VERSION.SDK_INT >= 24) contentLen = conn.getContentLengthLong();
+                    else contentLen = conn.getContentLength();
+                } catch (Exception e) {}
+
+                String cleanTitle = sanitizeOfflineFileName(track.optString("title", "AuraSound Track"));
+                String cleanArtist = sanitizeOfflineFileName(track.optString("artist", "AuraSound"));
+                String fileName = cleanTitle + " - " + cleanArtist + " [" + safeId + "]" + ext;
+
+                SharedPreferences prefs = getSharedPreferences("aurasound_prefs", Context.MODE_PRIVATE);
+                String treeUriStr = prefs.getString("offline_tree_uri", "");
+
+                OutputStream out = null;
+                String savedAudioPath = "";
+                String savedAudioUri = "";
+
+                if (treeUriStr != null && !treeUriStr.isEmpty()) {
+                    try {
+                        Uri treeUri = Uri.parse(treeUriStr);
+                        Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+                        createdSafUri = DocumentsContract.createDocument(getContentResolver(), parentDocUri, mime, fileName);
+                        if (createdSafUri != null) {
+                            out = new BufferedOutputStream(getContentResolver().openOutputStream(createdSafUri), 16384);
+                            savedAudioUri = createdSafUri.toString();
+                        }
+                    } catch (Exception safErr) {
+                        createdSafUri = null;
+                        out = null;
+                    }
+                }
+
+                if (out == null) {
+                    tempLocalAudio = new File(new File(storeDir, "audio"), ".tmp-" + safeId + "-" + System.currentTimeMillis() + ".part");
+                    out = new BufferedOutputStream(new FileOutputStream(tempLocalAudio), 16384);
+                }
+
+                InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+                byte[] buf = new byte[16384];
+                long totalRead = 0L;
+                int lastPct = 5;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    totalRead += n;
+                    int pct = contentLen > 0
+                        ? Math.min(90, 5 + (int) ((totalRead * 85L) / contentLen))
+                        : Math.min(88, 10 + (int) (totalRead / (100 * 1024)));
+                    if (pct - lastPct >= 4) {
+                        lastPct = pct;
+                        emitOfflineProgressJs(trackId, pct);
+                    }
+                }
+                out.flush();
+                out.close();
+                in.close();
+                conn.disconnect();
+
+                if (totalRead < 4096) {
+                    throw new Exception("File audio kosong atau tidak valid");
+                }
+
+                if (tempLocalAudio != null) {
+                    File finalFile = new File(new File(storeDir, "audio"), safeId + ext);
+                    if (finalFile.exists()) finalFile.delete();
+                    if (!tempLocalAudio.renameTo(finalFile)) {
+                        finalFile = tempLocalAudio;
+                    }
+                    savedAudioPath = finalFile.getAbsolutePath();
+                    tempLocalAudio = null;
+                }
+
+                // Best-effort download cover art
+                boolean hasCover = false;
+                if (coverUrl != null && !coverUrl.isEmpty() && !coverUrl.contains("/__offline/")) {
+                    try {
+                        HttpURLConnection cc = (HttpURLConnection) new URL(coverUrl).openConnection();
+                        cc.setConnectTimeout(8000);
+                        cc.setReadTimeout(8000);
+                        if (cc.getResponseCode() >= 200 && cc.getResponseCode() < 300) {
+                            File coverFile = new File(new File(storeDir, "covers"), safeId + ".jpg");
+                            FileOutputStream cfos = new FileOutputStream(coverFile);
+                            InputStream cis = cc.getInputStream();
+                            byte[] cbuf = new byte[8192];
+                            int cn;
+                            long cTotal = 0;
+                            while ((cn = cis.read(cbuf)) != -1) { cfos.write(cbuf, 0, cn); cTotal += cn; }
+                            cfos.flush();
+                            cfos.close();
+                            cis.close();
+                            hasCover = cTotal > 200;
+                        }
+                        cc.disconnect();
+                    } catch (Exception ce) {}
+                }
+
+                // Save lyrics sidecar JSON
+                boolean hasLyrics = false;
+                if (lyricsObj != null && lyricsObj.optJSONArray("parsedLyrics") != null && lyricsObj.optJSONArray("parsedLyrics").length() > 0) {
+                    try {
+                        File lyrFile = new File(new File(storeDir, "lyrics"), safeId + ".json");
+                        FileOutputStream lfos = new FileOutputStream(lyrFile);
+                        lfos.write(lyricsObj.toString().getBytes(StandardCharsets.UTF_8));
+                        lfos.flush();
+                        lfos.close();
+                        hasLyrics = true;
+                    } catch (Exception le) {}
+                }
+
+                JSONObject entry = new JSONObject();
+                entry.put("id", trackId);
+                entry.put("title", track.optString("title", "Untitled Track"));
+                entry.put("artist", track.optString("artist", "AuraSound"));
+                entry.put("album", track.optString("album", ""));
+                entry.put("duration", track.optString("duration", "0:00"));
+                entry.put("type", track.optString("type", "youtube"));
+                entry.put("isOfficial", track.optBoolean("isOfficial", false));
+                entry.put("tag", track.optString("tag", ""));
+                entry.put("isSpotify", track.optBoolean("isSpotify", false));
+                entry.put("audioPath", savedAudioPath);
+                entry.put("audioUri", savedAudioUri);
+                entry.put("mimeType", mime);
+                entry.put("size", totalRead);
+                entry.put("hasCover", hasCover);
+                entry.put("hasLyrics", hasLyrics);
+                entry.put("savedAt", System.currentTimeMillis());
+                entry.put("originalThumbnail", coverUrl);
+
+                synchronized (offlineIndexLock) {
+                    JSONArray existing = readOfflineIndexLocked();
+                    JSONArray next = new JSONArray();
+                    next.put(entry);
+                    for (int i = 0; i < existing.length(); i++) {
+                        JSONObject old = existing.optJSONObject(i);
+                        if (old == null) continue;
+                        if (trackId.equals(old.optString("id", ""))) {
+                            deleteOfflineAudioOnly(old, savedAudioPath, savedAudioUri);
+                            continue;
+                        }
+                        next.put(old);
+                    }
+                    writeOfflineIndexLocked(next);
+                }
+
+                emitOfflineProgressJs(trackId, 100);
+                emitOfflineCompleteJs(trackId, true, entry.toString());
+            } catch (Exception e) {
+                if (tempLocalAudio != null && tempLocalAudio.exists()) tempLocalAudio.delete();
+                if (createdSafUri != null) {
+                    try { DocumentsContract.deleteDocument(getContentResolver(), createdSafUri); } catch (Exception de) {}
+                }
+                emitOfflineCompleteJs(trackId, false, e.getMessage() != null ? e.getMessage() : "Gagal mengunduh lagu");
+            }
+        });
+    }
+
+    private void deleteOfflineAudioOnly(JSONObject entry, String skipPath, String skipUri) {
+        try {
+            String p = entry.optString("audioPath", "");
+            if (!p.isEmpty() && !p.equals(skipPath)) {
+                File f = new File(p);
+                if (f.exists()) f.delete();
+            }
+            String u = entry.optString("audioUri", "");
+            if (u.startsWith("content://") && !u.equals(skipUri)) {
+                DocumentsContract.deleteDocument(getContentResolver(), Uri.parse(u));
+            }
+        } catch (Exception e) {}
+    }
+
+    public boolean offlineDeleteTrack(String trackId) {
+        try {
+            synchronized (offlineIndexLock) {
+                JSONArray items = readOfflineIndexLocked();
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    if (trackId.equals(item.optString("id", ""))) {
+                        deleteOfflineAudioOnly(item, "", "");
+                        continue;
+                    }
+                    next.put(item);
+                }
+                writeOfflineIndexLocked(next);
+            }
+            String safeId = sanitizeOfflineId(trackId);
+            File cf = new File(new File(getOfflineStoreDir(), "covers"), safeId + ".jpg");
+            if (cf.exists()) cf.delete();
+            File lf = new File(new File(getOfflineStoreDir(), "lyrics"), safeId + ".json");
+            if (lf.exists()) lf.delete();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public boolean offlineDeleteAll() {
+        try {
+            File store = getOfflineStoreDir();
+            synchronized (offlineIndexLock) {
+                JSONArray items = readOfflineIndexLocked();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    deleteOfflineAudioOnly(item, "", "");
+                    String safeId = sanitizeOfflineId(item.optString("id", ""));
+                    File cf = new File(new File(store, "covers"), safeId + ".jpg");
+                    if (cf.exists()) cf.delete();
+                    File lf = new File(new File(store, "lyrics"), safeId + ".json");
+                    if (lf.exists()) lf.delete();
+                }
+                writeOfflineIndexLocked(new JSONArray());
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private WebResourceResponse serveOfflineCover(String trackId) {
+        try {
+            String safeId = sanitizeOfflineId(trackId);
+            File cf = new File(new File(getOfflineStoreDir(), "covers"), safeId + ".jpg");
+            if (!cf.exists()) return null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", "public, max-age=86400");
+            return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(cf));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private WebResourceResponse serveOfflineAudio(String trackId, Map<String, String> reqHeaders) {
+        try {
+            JSONObject found = null;
+            synchronized (offlineIndexLock) {
+                JSONArray items = readOfflineIndexLocked();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item != null && trackId.equals(item.optString("id", ""))) {
+                        found = item;
+                        break;
+                    }
+                }
+            }
+            if (found == null) return null;
+
+            String uriStr = found.optString("audioUri", "");
+            String pathStr = found.optString("audioPath", "");
+            String mime = found.optString("mimeType", "audio/mp4");
+            if (mime.isEmpty()) mime = "audio/mp4";
+
+            long totalLen = found.optLong("size", 0L);
+            FileInputStream rawFis = null;
+            ParcelFileDescriptor pfd = null;
+
+            if (uriStr.startsWith("content://")) {
+                pfd = getContentResolver().openFileDescriptor(Uri.parse(uriStr), "r");
+                if (pfd == null) return null;
+                long statSz = pfd.getStatSize();
+                if (statSz > 0) totalLen = statSz;
+                rawFis = new FileInputStream(pfd.getFileDescriptor());
+            } else if (!pathStr.isEmpty()) {
+                File f = new File(pathStr);
+                if (!f.exists()) return null;
+                totalLen = f.length();
+                rawFis = new FileInputStream(f);
+            } else {
+                return null;
+            }
+
+            String rangeHeader = null;
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                    if (e.getKey() != null && e.getKey().equalsIgnoreCase("range")) {
+                        rangeHeader = e.getValue();
+                        break;
+                    }
+                }
+            }
+
+            long start = 0L;
+            long end = totalLen > 0 ? totalLen - 1 : 0L;
+            boolean isPartial = false;
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
+                String rangeSpec = rangeHeader.substring("bytes=".length()).trim();
+                String[] parts = rangeSpec.split("-", 2);
+                try {
+                    if (!parts[0].isEmpty()) start = Long.parseLong(parts[0].trim());
+                    if (parts.length > 1 && !parts[1].trim().isEmpty()) {
+                        end = Math.min(Long.parseLong(parts[1].trim()), totalLen - 1);
+                    }
+                    if (start >= 0 && start < totalLen && end >= start) {
+                        isPartial = true;
+                    }
+                } catch (Exception pe) {
+                    isPartial = false;
+                }
+            }
+
+            final FileInputStream fisRef = rawFis;
+            final ParcelFileDescriptor pfdRef = pfd;
+            if (isPartial && start > 0) {
+                try {
+                    FileChannel ch = fisRef.getChannel();
+                    ch.position(start);
+                } catch (Exception se) {
+                    long skipped = 0;
+                    while (skipped < start) {
+                        long s = fisRef.skip(start - skipped);
+                        if (s <= 0) break;
+                        skipped += s;
+                    }
+                }
+            }
+
+            final long remainingInit = totalLen > 0 ? (end - start + 1) : -1L;
+            InputStream boundedStream = new InputStream() {
+                private long remaining = remainingInit;
+
+                @Override
+                public int read() throws java.io.IOException {
+                    if (remainingInit >= 0 && remaining <= 0) return -1;
+                    int b = fisRef.read();
+                    if (b != -1 && remainingInit >= 0) remaining--;
+                    return b;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws java.io.IOException {
+                    if (remainingInit >= 0) {
+                        if (remaining <= 0) return -1;
+                        if (len > remaining) len = (int) remaining;
+                    }
+                    int r = fisRef.read(b, off, len);
+                    if (r > 0 && remainingInit >= 0) remaining -= r;
+                    return r;
+                }
+
+                @Override
+                public void close() throws java.io.IOException {
+                    try { fisRef.close(); } catch (Exception ignore) {}
+                    try { if (pfdRef != null) pfdRef.close(); } catch (Exception ignore) {}
+                }
+            };
+
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Expose-Headers", "Content-Type, Content-Length, Content-Range, Accept-Ranges");
+            headers.put("Accept-Ranges", "bytes");
+            headers.put("Cache-Control", "private, max-age=86400");
+
+            if (isPartial) {
+                headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                headers.put("Content-Length", String.valueOf(end - start + 1));
+                return new WebResourceResponse(mime, null, 206, "Partial Content", headers, boundedStream);
+            } else {
+                if (totalLen > 0) headers.put("Content-Length", String.valueOf(totalLen));
+                return new WebResourceResponse(mime, null, 200, "OK", headers, boundedStream);
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void startSunoTokenAutoRefresh() {
@@ -3124,6 +3976,7 @@ public class MainActivity extends Activity {
         if (sunoTokenRefreshRunnable != null) {
             bridgeHandler.removeCallbacks(sunoTokenRefreshRunnable);
         }
+        try { offlineExecutor.shutdownNow(); } catch (Throwable ignore) {}
         destroyWarmSunoWebView();
         instance = null;
         stopMediaService();
@@ -3135,6 +3988,30 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == OFFLINE_FOLDER_REQUEST_CODE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                Uri treeUri = data.getData();
+                try {
+                    int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                    getContentResolver().takePersistableUriPermission(treeUri, flags);
+                    String label = formatTreeUriLabel(treeUri);
+                    SharedPreferences prefs = getSharedPreferences("aurasound_prefs", Context.MODE_PRIVATE);
+                    prefs.edit()
+                        .putString("offline_tree_uri", treeUri.toString())
+                        .putString("offline_tree_label", label)
+                        .apply();
+                    String json = offlineGetFolderInfoJson();
+                    String safeJson = JSONObject.quote(json);
+                    Toast.makeText(this, "Folder offline diubah ke: " + label, Toast.LENGTH_SHORT).show();
+                    if (webView != null) {
+                        webView.evaluateJavascript("if(window.__onAndroidOfflineFolderPicked) window.__onAndroidOfflineFolderPicked(" + safeJson + ");", null);
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this, "Gagal menyimpan izin folder: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+            return;
+        }
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
             if (filePathCallback != null) {
                 Uri[] results = null;
@@ -3185,7 +4062,7 @@ try {
   execSync(`"${AAPT2}" compile --dir "${path.join(BUILD_DIR, 'res')}" -o "${path.join(BUILD_DIR, 'compiled_res.zip')}"`, { stdio: 'inherit' });
 
   console.log('🔗 [2/6] Linking resource & menghasilkan R.java...');
-  execSync(`"${AAPT2}" link "${path.join(BUILD_DIR, 'compiled_res.zip')}" -I "${PLATFORM_JAR}" --manifest "${path.join(BUILD_DIR, 'AndroidManifest.xml')}" --min-sdk-version 24 --target-sdk-version 35 --java "${path.join(BUILD_DIR, 'gen')}" -o "${path.join(BUILD_DIR, 'initial.apk')}"`, { stdio: 'inherit' });
+  execSync(`"${AAPT2}" link "${path.join(BUILD_DIR, 'compiled_res.zip')}" -I "${PLATFORM_JAR}" --manifest "${path.join(BUILD_DIR, 'AndroidManifest.xml')}" -A "${path.join(BUILD_DIR, 'assets')}" --min-sdk-version 24 --target-sdk-version 35 --java "${path.join(BUILD_DIR, 'gen')}" -o "${path.join(BUILD_DIR, 'initial.apk')}"`, { stdio: 'inherit' });
 
   console.log('☕ [3/6] Mengompilasi kode Java...');
   const javaSrcDir = path.join(BUILD_DIR, 'src', 'com', 'aurasound', 'musichub');

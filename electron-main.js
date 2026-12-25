@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, session, screen, dialog, shell } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -834,7 +834,7 @@ ipcMain.handle('clear-suno-session', async () => {
   return await global.clearSunoElectronSession();
 });
 
-// On-demand Suno warm engine lifecycle driven by Suno Studio tab visibility
+// On-demand Suno warm engine lifecycle driven by Suno Studio tab visibility (Create tab only)
 ipcMain.on('suno-studio-active', async () => {
   try {
     const sunoSession = session.fromPartition('persist:suno_auth_session');
@@ -855,6 +855,97 @@ ipcMain.on('suno-studio-active', async () => {
 ipcMain.on('suno-studio-inactive', () => {
   if (typeof global.scheduleWarmSunoIdleDestroy === 'function') {
     global.scheduleWarmSunoIdleDestroy(90 * 1000);
+  }
+});
+
+// Desktop Offline Storage Folder Picker & Config IPC
+function getOfflineConfigFilePath() {
+  const baseDir = process.env.AURASOUND_DATA_DIR || path.join(app.getPath('userData'), 'data');
+  if (!fs.existsSync(baseDir)) {
+    fs.mkdirSync(baseDir, { recursive: true });
+  }
+  return path.join(baseDir, 'offline-config.json');
+}
+
+function getDefaultOfflineFolder() {
+  try {
+    return path.join(app.getPath('music'), 'AuraSound Offline');
+  } catch (e) {
+    return path.join(os.homedir(), 'Music', 'AuraSound Offline');
+  }
+}
+
+function readOfflineFolderState() {
+  const defaultFolder = getDefaultOfflineFolder();
+  let folder = defaultFolder;
+  try {
+    const cfgPath = getOfflineConfigFilePath();
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed.folder === 'string' && parsed.folder.trim().length > 0) {
+        folder = parsed.folder.trim();
+      }
+    }
+  } catch (e) {}
+  return {
+    folder,
+    defaultFolder,
+    isDefault: path.resolve(folder) === path.resolve(defaultFolder)
+  };
+}
+
+function writeOfflineFolderState(folder) {
+  const cfgPath = getOfflineConfigFilePath();
+  fs.writeFileSync(cfgPath, JSON.stringify({ folder, updatedAt: Date.now() }, null, 2));
+}
+
+ipcMain.handle('offline-get-folder', async () => {
+  return readOfflineFolderState();
+});
+
+ipcMain.handle('offline-select-folder', async () => {
+  try {
+    const current = readOfflineFolderState();
+    const res = await dialog.showOpenDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      title: 'Pilih Folder Simpan Lagu Offline',
+      defaultPath: fs.existsSync(current.folder) ? current.folder : current.defaultFolder,
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: true, canceled: true, ...current };
+    }
+    const chosen = res.filePaths[0];
+    fs.mkdirSync(chosen, { recursive: true });
+    writeOfflineFolderState(chosen);
+    return {
+      ok: true,
+      canceled: false,
+      folder: chosen,
+      defaultFolder: current.defaultFolder,
+      isDefault: path.resolve(chosen) === path.resolve(current.defaultFolder)
+    };
+  } catch (err) {
+    return { ok: false, canceled: false, error: err?.message || String(err), ...readOfflineFolderState() };
+  }
+});
+
+ipcMain.handle('offline-reset-folder', async () => {
+  const defaultFolder = getDefaultOfflineFolder();
+  try {
+    fs.mkdirSync(defaultFolder, { recursive: true });
+    writeOfflineFolderState(defaultFolder);
+  } catch (e) {}
+  return { ok: true, folder: defaultFolder, defaultFolder, isDefault: true };
+});
+
+ipcMain.handle('offline-open-folder', async () => {
+  try {
+    const { folder } = readOfflineFolderState();
+    fs.mkdirSync(folder, { recursive: true });
+    const errMsg = await shell.openPath(folder);
+    return { ok: !errMsg, error: errMsg || null, folder };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
   }
 });
 
@@ -1027,8 +1118,7 @@ app.on('before-quit', () => {
 });
 
 app.whenReady().then(() => {
-  logCrash('app.whenReady() event fired! Starting checkSunoSessionCookies & createMainWindow...');
-  setTimeout(checkSunoSessionCookies, 2000);
+  logCrash('app.whenReady() event fired! Starting createMainWindow (Suno strictly on-demand)...');
 
   try {
     if (session && session.defaultSession) {

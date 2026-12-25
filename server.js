@@ -2611,7 +2611,9 @@ app.get('/api/stream-audio', async (req, res) => {
   }
 
   try {
-    let cached = streamUrlCache.get(videoId);
+    const preferM4a = String(req.query.format || '').toLowerCase() === 'm4a';
+    const streamCacheKey = preferM4a ? `${videoId}:m4a` : videoId;
+    let cached = streamUrlCache.get(streamCacheKey);
     const { ytdl, chooseFormat } = await getYtdl();
     if (!ytdl) {
       return res.status(503).json({ success: false, error: 'Audio extractor not available on this server' });
@@ -2621,16 +2623,29 @@ app.get('/api/stream-audio', async (req, res) => {
       const info = await ytdl.getInfo(videoId);
       let format;
       try {
-        // Prioritize highest-bitrate Opus (WebM) audio-only: 20-30% smaller than AAC at identical studio fidelity,
-        // and natively supported by MediaSource (MSE) for Single-Stream Capture!
+        // Prioritize highest-bitrate Opus (WebM) audio-only for streaming (20-30% smaller, MSE-compatible),
+        // or M4A/AAC when explicitly requested for offline download compatibility.
         const audioOnlyFormats = (info.formats || []).filter(f => f.hasAudio && !f.hasVideo);
-        const opusFormats = audioOnlyFormats
-          .filter(f => (f.mimeType || '').toLowerCase().includes('webm') || (f.codecs || '').toLowerCase().includes('opus'))
-          .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
-        if (opusFormats.length > 0) {
-          format = opusFormats[0];
-        } else {
-          format = chooseFormat ? chooseFormat(info.formats, { filter: f => f.hasAudio && !f.hasVideo, quality: 'highestaudio' }) : null;
+        if (preferM4a) {
+          const m4aFormats = audioOnlyFormats
+            .filter(f => {
+              const mt = (f.mimeType || '').toLowerCase();
+              return mt.includes('mp4') || mt.includes('m4a') || (f.container || '').toLowerCase() === 'm4a';
+            })
+            .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
+          if (m4aFormats.length > 0) {
+            format = m4aFormats[0];
+          }
+        }
+        if (!format) {
+          const opusFormats = audioOnlyFormats
+            .filter(f => (f.mimeType || '').toLowerCase().includes('webm') || (f.codecs || '').toLowerCase().includes('opus'))
+            .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
+          if (opusFormats.length > 0) {
+            format = opusFormats[0];
+          } else {
+            format = chooseFormat ? chooseFormat(info.formats, { filter: f => f.hasAudio && !f.hasVideo, quality: 'highestaudio' }) : null;
+          }
         }
       } catch (e) {
         try {
@@ -2646,7 +2661,7 @@ app.get('/api/stream-audio', async (req, res) => {
 
       cached = {
         format,
-        mimeType: format.mimeType || 'audio/webm',
+        mimeType: format.mimeType || (preferM4a ? 'audio/mp4' : 'audio/webm'),
         contentLength: Number(format.contentLength) || 0,
         expiresAt: Date.now() + 3 * 3600 * 1000 // 3 hours cache
       };
@@ -2654,7 +2669,7 @@ app.get('/api/stream-audio', async (req, res) => {
       for (const [k, v] of streamUrlCache.entries()) {
         if (!v || nowMs > v.expiresAt) streamUrlCache.delete(k);
       }
-      setBoundedCache(streamUrlCache, videoId, cached, 100);
+      setBoundedCache(streamUrlCache, streamCacheKey, cached, 100);
     }
 
     const rangeHeader = req.headers.range;
@@ -6522,6 +6537,451 @@ app.get('/api/lyrics', async (req, res) => {
     res.status(500).json({ success: false, error: 'Gagal mengambil lirik' });
   }
 });
+
+// ============================================================
+// DESKTOP / LOCAL OFFLINE MODE STORAGE API (Never active on Vercel)
+// ============================================================
+if (!process.env.VERCEL) {
+  function getOfflineDataDir() {
+    const dir = path.join(DATA_DIR, 'offline-store');
+    const coversDir = path.join(dir, 'covers');
+    const lyricsDir = path.join(dir, 'lyrics');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir, { recursive: true });
+    if (!fs.existsSync(lyricsDir)) fs.mkdirSync(lyricsDir, { recursive: true });
+    return dir;
+  }
+
+  function getOfflineConfigPath() {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    return path.join(DATA_DIR, 'offline-config.json');
+  }
+
+  function getDefaultOfflineAudioDir() {
+    try {
+      const musicDir = path.join(os.homedir(), 'Music', 'AuraSound Offline');
+      return musicDir;
+    } catch (e) {
+      return path.join(DATA_DIR, 'offline-audio');
+    }
+  }
+
+  function getOfflineAudioDir() {
+    const defaultDir = getDefaultOfflineAudioDir();
+    try {
+      const cfgPath = getOfflineConfigPath();
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        if (parsed && typeof parsed.folder === 'string' && parsed.folder.trim().length > 0) {
+          return parsed.folder.trim();
+        }
+      }
+    } catch (e) {}
+    return defaultDir;
+  }
+
+  function sanitizeOfflineId(id) {
+    return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'track';
+  }
+
+  function sanitizeOfflineFileName(name) {
+    return String(name || 'AuraSound Track')
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'AuraSound Track';
+  }
+
+  function getOfflineIndexPath() {
+    return path.join(getOfflineDataDir(), 'index.json');
+  }
+
+  function readOfflineIndex() {
+    try {
+      const idxPath = getOfflineIndexPath();
+      if (fs.existsSync(idxPath)) {
+        const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  function writeOfflineIndex(items) {
+    const idxPath = getOfflineIndexPath();
+    const tmpPath = `${idxPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(Array.isArray(items) ? items : [], null, 2));
+    fs.renameSync(tmpPath, idxPath);
+  }
+
+  function detectOfflineAudioExtAndMime(contentType, fallbackUrl = '') {
+    const ct = String(contentType || '').toLowerCase();
+    const urlLow = String(fallbackUrl || '').toLowerCase();
+    if (ct.includes('mp4') || ct.includes('m4a') || ct.includes('aac') || urlLow.includes('.m4a') || urlLow.includes('format=m4a')) {
+      return { ext: '.m4a', mimeType: 'audio/mp4' };
+    }
+    if (ct.includes('mpeg') || ct.includes('mp3') || urlLow.includes('.mp3')) {
+      return { ext: '.mp3', mimeType: 'audio/mpeg' };
+    }
+    if (ct.includes('ogg')) {
+      return { ext: '.ogg', mimeType: 'audio/ogg' };
+    }
+    return { ext: '.webm', mimeType: 'audio/webm' };
+  }
+
+  function safeUnlink(filePath) {
+    try {
+      if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (e) {}
+  }
+
+  function guessAudioMimeFromPath(filePath, fallbackMime) {
+    const ext = path.extname(String(filePath || '')).toLowerCase();
+    if (ext === '.m4a' || ext === '.mp4' || ext === '.aac') return 'audio/mp4';
+    if (ext === '.mp3') return 'audio/mpeg';
+    if (ext === '.ogg') return 'audio/ogg';
+    if (ext === '.webm') return 'audio/webm';
+    return (fallbackMime && fallbackMime.split(';')[0].trim()) || 'audio/mp4';
+  }
+
+  app.get('/api/offline/config', (req, res) => {
+    const defaultFolder = getDefaultOfflineAudioDir();
+    const folder = getOfflineAudioDir();
+    res.json({
+      success: true,
+      folder,
+      defaultFolder,
+      isDefault: path.resolve(folder) === path.resolve(defaultFolder)
+    });
+  });
+
+  app.post('/api/offline/config', (req, res) => {
+    try {
+      const defaultFolder = getDefaultOfflineAudioDir();
+      let folder = defaultFolder;
+      if (!req.body?.reset && req.body?.folder && typeof req.body.folder === 'string') {
+        folder = req.body.folder.trim();
+      }
+      if (!folder) folder = defaultFolder;
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(getOfflineConfigPath(), JSON.stringify({ folder, updatedAt: Date.now() }, null, 2));
+      res.json({
+        success: true,
+        folder,
+        defaultFolder,
+        isDefault: path.resolve(folder) === path.resolve(defaultFolder)
+      });
+    } catch (err) {
+      res.status(400).json({ success: false, error: err.message || 'Gagal mengatur folder offline' });
+    }
+  });
+
+  app.get('/api/offline/list', (req, res) => {
+    try {
+      const items = readOfflineIndex();
+      let dirty = false;
+      const valid = [];
+      let totalBytes = 0;
+
+      for (const item of items) {
+        if (!item || !item.id || !item.audioPath || !fs.existsSync(item.audioPath)) {
+          dirty = true;
+          continue;
+        }
+        let size = Number(item.size) || 0;
+        if (size <= 0) {
+          try { size = fs.statSync(item.audioPath).size; } catch (e) {}
+        }
+        totalBytes += size;
+        const safeId = sanitizeOfflineId(item.id);
+        const coverPath = path.join(getOfflineDataDir(), 'covers', `${safeId}.jpg`);
+        const lyricsPath = path.join(getOfflineDataDir(), 'lyrics', `${safeId}.json`);
+        valid.push({
+          ...item,
+          size,
+          hasCover: fs.existsSync(coverPath),
+          hasLyrics: fs.existsSync(lyricsPath)
+        });
+      }
+      if (dirty) writeOfflineIndex(valid);
+      valid.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+
+      res.json({
+        success: true,
+        tracks: valid,
+        totalBytes,
+        folder: getOfflineAudioDir()
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message || 'Gagal membaca daftar offline' });
+    }
+  });
+
+  app.post('/api/offline/download', async (req, res) => {
+    let tempPath = null;
+    try {
+      const track = req.body?.track || {};
+      const trackId = String(track.id || '').trim();
+      if (!trackId) {
+        return res.status(400).json({ success: false, error: 'Track ID wajib diisi' });
+      }
+
+      const rawAudioUrl = String(req.body?.audioUrl || '').trim();
+      if (!rawAudioUrl) {
+        return res.status(400).json({ success: false, error: 'Audio URL wajib diisi' });
+      }
+
+      const safeId = sanitizeOfflineId(trackId);
+      const audioDir = getOfflineAudioDir();
+      fs.mkdirSync(audioDir, { recursive: true });
+      const dataDir = getOfflineDataDir();
+
+      const serverAddr = app.serverInstance?.address?.();
+      const activePort = (serverAddr && typeof serverAddr === 'object' && serverAddr.port) ? serverAddr.port : PORT;
+      const targetAudioUrl = rawAudioUrl.startsWith('/')
+        ? `http://127.0.0.1:${activePort}${rawAudioUrl}`
+        : rawAudioUrl;
+
+      tempPath = path.join(audioDir, `.tmp-${safeId}-${Date.now()}.part`);
+
+      const streamResp = await axios.get(targetAudioUrl, {
+        responseType: 'stream',
+        timeout: 120000,
+        maxRedirects: 5,
+        validateStatus: (s) => s >= 200 && s < 300
+      });
+
+      const contentType = streamResp.headers?.['content-type'] || '';
+      const { ext, mimeType } = detectOfflineAudioExtAndMime(contentType, rawAudioUrl);
+
+      await new Promise((resolve, reject) => {
+        const writer = fs.createWriteStream(tempPath);
+        streamResp.data.on('error', reject);
+        writer.on('error', reject);
+        writer.on('finish', resolve);
+        streamResp.data.pipe(writer);
+      });
+
+      const stat = fs.statSync(tempPath);
+      if (!stat || stat.size < 4096) {
+        safeUnlink(tempPath);
+        return res.status(502).json({ success: false, error: 'File audio hasil unduhan kosong atau tidak valid' });
+      }
+
+      const cleanTitle = sanitizeOfflineFileName(track.title || 'AuraSound Track');
+      const cleanArtist = sanitizeOfflineFileName(track.artist || 'AuraSound');
+      const finalFileName = `${cleanTitle} - ${cleanArtist} [${safeId}]${ext}`;
+      const finalAudioPath = path.join(audioDir, finalFileName);
+
+      // Clean previous audio file if track existed with different extension/folder
+      const existingItems = readOfflineIndex();
+      const prevEntry = existingItems.find(x => x && x.id === trackId);
+      if (prevEntry && prevEntry.audioPath && path.resolve(prevEntry.audioPath) !== path.resolve(finalAudioPath)) {
+        safeUnlink(prevEntry.audioPath);
+      }
+
+      if (fs.existsSync(finalAudioPath)) safeUnlink(finalAudioPath);
+      try {
+        fs.renameSync(tempPath, finalAudioPath);
+      } catch (renameErr) {
+        fs.copyFileSync(tempPath, finalAudioPath);
+        safeUnlink(tempPath);
+      }
+      tempPath = null;
+
+      // Best-effort download cover art
+      const coverUrlRaw = String(req.body?.coverUrl || track.thumbnail || '').trim();
+      const coverPath = path.join(dataDir, 'covers', `${safeId}.jpg`);
+      let hasCover = fs.existsSync(coverPath);
+      if (coverUrlRaw && !coverUrlRaw.includes('/__offline/')) {
+        try {
+          const targetCoverUrl = coverUrlRaw.startsWith('/')
+            ? `http://127.0.0.1:${activePort}${coverUrlRaw}`
+            : coverUrlRaw;
+          const coverResp = await axios.get(targetCoverUrl, {
+            responseType: 'arraybuffer',
+            timeout: 10000,
+            maxRedirects: 5
+          });
+          if (coverResp.data && coverResp.data.byteLength > 200) {
+            fs.writeFileSync(coverPath, Buffer.from(coverResp.data));
+            hasCover = true;
+          }
+        } catch (e) {}
+      }
+
+      // Save lyrics payload if provided, otherwise best-effort fetch local /api/lyrics
+      const lyricsPath = path.join(dataDir, 'lyrics', `${safeId}.json`);
+      let hasLyrics = fs.existsSync(lyricsPath);
+      const passedLyrics = req.body?.lyrics;
+      if (passedLyrics && Array.isArray(passedLyrics.parsedLyrics) && passedLyrics.parsedLyrics.length > 0) {
+        fs.writeFileSync(lyricsPath, JSON.stringify(passedLyrics));
+        hasLyrics = true;
+      } else if (!hasLyrics && track.type !== 'suno') {
+        try {
+          const lyrParams = new URLSearchParams({
+            title: track.title || '',
+            artist: track.artist || '',
+            videoId: trackId
+          });
+          const lyrResp = await axios.get(`http://127.0.0.1:${activePort}/api/lyrics?${lyrParams.toString()}`, { timeout: 4000 });
+          const lyrData = lyrResp.data;
+          if (lyrData && lyrData.found && Array.isArray(lyrData.parsedLyrics) && lyrData.parsedLyrics.length > 0) {
+            fs.writeFileSync(lyricsPath, JSON.stringify({
+              parsedLyrics: lyrData.parsedLyrics,
+              type: lyrData.type || 'synced',
+              lang: lyrData.lang || null,
+              hasRomaji: Boolean(lyrData.hasRomaji),
+              hasWordSync: Boolean(lyrData.hasWordSync),
+              braccatoLyrics: lyrData.braccatoLyrics || null
+            }));
+            hasLyrics = true;
+          }
+        } catch (e) {}
+      }
+
+      const entry = {
+        id: trackId,
+        title: track.title || 'Untitled Track',
+        artist: track.artist || 'AuraSound',
+        album: track.album || '',
+        duration: track.duration || '0:00',
+        type: track.type || 'youtube',
+        isOfficial: Boolean(track.isOfficial),
+        tag: track.tag || '',
+        isSpotify: Boolean(track.isSpotify),
+        audioPath: finalAudioPath,
+        mimeType,
+        size: stat.size,
+        hasCover,
+        hasLyrics,
+        savedAt: Date.now(),
+        originalThumbnail: track.thumbnail || ''
+      };
+
+      const nextItems = existingItems.filter(x => x && x.id !== trackId);
+      nextItems.unshift(entry);
+      writeOfflineIndex(nextItems);
+
+      res.json({ success: true, track: entry });
+    } catch (err) {
+      safeUnlink(tempPath);
+      console.error('[Offline Download] Error:', err?.message || err);
+      res.status(500).json({ success: false, error: err?.message || 'Gagal mengunduh lagu untuk offline' });
+    }
+  });
+
+  app.get('/api/offline/audio/:id', (req, res) => {
+    try {
+      const trackId = req.params.id;
+      const items = readOfflineIndex();
+      const entry = items.find(x => x && x.id === trackId);
+      if (!entry || !entry.audioPath || !fs.existsSync(entry.audioPath)) {
+        return res.status(404).json({ success: false, error: 'File offline tidak ditemukan' });
+      }
+
+      const stat = fs.statSync(entry.audioPath);
+      const totalSize = stat.size;
+      const mimeType = guessAudioMimeFromPath(entry.audioPath, entry.mimeType);
+      const rangeHeader = req.headers.range;
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Type, Content-Length, Content-Range, Accept-Ranges');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+
+      if (rangeHeader) {
+        const parts = rangeHeader.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const rawEnd = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
+        const end = Number.isFinite(rawEnd) ? Math.min(rawEnd, totalSize - 1) : totalSize - 1;
+
+        if (!Number.isFinite(start) || start < 0 || start >= totalSize || end < start) {
+          return res.status(416).set('Content-Range', `bytes */${totalSize}`).end();
+        }
+
+        const chunkSize = (end - start) + 1;
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Content-Length': chunkSize,
+          'Content-Type': mimeType
+        });
+        fs.createReadStream(entry.audioPath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': totalSize,
+          'Content-Type': mimeType
+        });
+        fs.createReadStream(entry.audioPath).pipe(res);
+      }
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.get('/api/offline/cover/:id', (req, res) => {
+    const safeId = sanitizeOfflineId(req.params.id);
+    const coverPath = path.join(getOfflineDataDir(), 'covers', `${safeId}.jpg`);
+    if (!fs.existsSync(coverPath)) {
+      return res.status(404).end();
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/jpeg');
+    fs.createReadStream(coverPath).pipe(res);
+  });
+
+  app.get('/api/offline/lyrics/:id', (req, res) => {
+    try {
+      const safeId = sanitizeOfflineId(req.params.id);
+      const lyricsPath = path.join(getOfflineDataDir(), 'lyrics', `${safeId}.json`);
+      if (!fs.existsSync(lyricsPath)) {
+        return res.json({ success: true, found: false, lyrics: null });
+      }
+      const lyrics = JSON.parse(fs.readFileSync(lyricsPath, 'utf8'));
+      res.json({ success: true, found: true, lyrics });
+    } catch (err) {
+      res.json({ success: true, found: false, lyrics: null });
+    }
+  });
+
+  app.delete('/api/offline/:id', (req, res) => {
+    try {
+      const trackId = req.params.id;
+      const items = readOfflineIndex();
+      const target = items.find(x => x && x.id === trackId);
+      if (target) {
+        safeUnlink(target.audioPath);
+      }
+      const safeId = sanitizeOfflineId(trackId);
+      safeUnlink(path.join(getOfflineDataDir(), 'covers', `${safeId}.jpg`));
+      safeUnlink(path.join(getOfflineDataDir(), 'lyrics', `${safeId}.json`));
+      const remaining = items.filter(x => x && x.id !== trackId);
+      writeOfflineIndex(remaining);
+      res.json({ success: true, remaining: remaining.length });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.delete('/api/offline', (req, res) => {
+    try {
+      const items = readOfflineIndex();
+      const dataDir = getOfflineDataDir();
+      for (const item of items) {
+        if (!item) continue;
+        safeUnlink(item.audioPath);
+        const safeId = sanitizeOfflineId(item.id);
+        safeUnlink(path.join(dataDir, 'covers', `${safeId}.jpg`));
+        safeUnlink(path.join(dataDir, 'lyrics', `${safeId}.json`));
+      }
+      writeOfflineIndex([]);
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+}
 
 // Security Suite: Centralized Safe Error Handler (Leak Prevention)
 app.use(security.safeErrorHandler);

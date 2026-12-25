@@ -33,8 +33,9 @@ class SunoStudio {
   }
 
   init() {
-    this.checkApiStatus();
-    this.fetchCreations(1, false);
+    this._statusCheckedThisSession = false;
+    this._libraryLoadedThisSession = false;
+    this.renderInitialLocalState();
 
     // Listen for automatic token capture from Electron
     if (window.electronAPI && window.electronAPI.onSunoTokenCaptured) {
@@ -52,15 +53,42 @@ class SunoStudio {
       });
     }
 
-    // Auto-detect when account becomes connected from Chrome (only while Suno tab or Connect modal is open)
+    // Auto-detect when account becomes connected from Chrome ONLY while online & Connect modal is open
     setInterval(() => {
-      if (this.hasApiKey || document.hidden) return;
-      const sunoTabActive = document.getElementById('view-suno')?.classList.contains('active');
+      if (!navigator.onLine || this.hasApiKey || document.hidden) return;
       const tokenModalActive = document.getElementById('modal-token')?.classList.contains('active');
-      if (sunoTabActive || tokenModalActive) {
+      if (tokenModalActive) {
         this.checkApiStatus();
       }
     }, 3000);
+  }
+
+  renderInitialLocalState() {
+    const localKey = localStorage.getItem('aurasound_suno_key') || '';
+    const localProvider = localStorage.getItem('aurasound_suno_provider') || (localKey.startsWith('eyJ') ? 'suno_official' : 'kie');
+    const isOnline = navigator.onLine !== false;
+    if (localKey && localKey.length > 10) {
+      this.hasApiKey = true;
+      this.updateConnectionUI({
+        configured: true,
+        is_auto: false,
+        providerCode: localProvider,
+        provider: localProvider === 'suno_official' ? 'Akun Suno Resmi' : 'Suno AI API',
+        statusText: isOnline
+          ? '🟢 Akun Suno tersimpan (cek sesi otomatis saat membuka tab Buat Lagu / Kelola Akun)'
+          : '📡 Mode Offline — Akun Suno tetap tersimpan aman'
+      });
+    } else {
+      this.hasApiKey = false;
+      this.updateConnectionUI({
+        configured: true,
+        is_auto: true,
+        provider: 'Suno AI Auto-Engine',
+        statusText: isOnline
+          ? '🟢 Suno AI Auto-Engine Siap'
+          : '📡 Mode Offline — Lagu Suno yang sudah diunduh tetap bisa diputar'
+      });
+    }
   }
 
   getDeviceId() {
@@ -112,10 +140,25 @@ class SunoStudio {
   }
 
   async checkApiStatus() {
-    try {
-      const localKey = localStorage.getItem('aurasound_suno_key') || '';
-      const localProvider = localStorage.getItem('aurasound_suno_provider') || 'suno_official';
+    const localKey = localStorage.getItem('aurasound_suno_key') || '';
+    const localProvider = localStorage.getItem('aurasound_suno_provider') || 'suno_official';
 
+    // NEVER call /api/suno/account or clear tokens while offline!
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (localKey && localKey.length > 10) {
+        this.hasApiKey = true;
+        this.updateConnectionUI({
+          configured: true,
+          is_auto: false,
+          providerCode: localProvider,
+          provider: localProvider === 'suno_official' ? 'Akun Suno Resmi' : 'Suno AI API',
+          statusText: '📡 Mode Offline — Akun Suno tetap tersimpan aman (tidak logout)'
+        });
+      }
+      return;
+    }
+
+    try {
       const res = await fetch('/api/suno/account', {
         headers: this.getAuthHeaders()
       });
@@ -123,9 +166,10 @@ class SunoStudio {
       if (data.freshToken) {
         localStorage.setItem('aurasound_suno_key', data.freshToken);
         localStorage.setItem('aurasound_suno_provider', 'suno_official');
-      } else if (data.is_expired) {
+      } else if (data.is_expired && navigator.onLine) {
         localStorage.removeItem('aurasound_suno_key');
       }
+      this._statusCheckedThisSession = true;
       this.hasApiKey = Boolean(data.configured && !data.is_auto);
       this.accountInfo = data;
       this.updateConnectionUI(data);
@@ -140,12 +184,23 @@ class SunoStudio {
       this.onProviderChange(providerSel ? providerSel.value : 'kie');
     } catch (err) {
       console.warn('Check API status error:', err);
-      this.updateConnectionUI({
-        configured: true,
-        is_auto: true,
-        provider: 'Suno AI Auto-Engine',
-        statusText: '🟢 Suno AI Auto-Engine Aktif • Siap Membuat Lagu'
-      });
+      if (localKey && localKey.length > 10) {
+        this.hasApiKey = true;
+        this.updateConnectionUI({
+          configured: true,
+          is_auto: false,
+          providerCode: localProvider,
+          provider: localProvider === 'suno_official' ? 'Akun Suno Resmi' : 'Suno AI API',
+          statusText: '📡 Tidak bisa menjangkau server — Akun Suno tetap tersimpan'
+        });
+      } else {
+        this.updateConnectionUI({
+          configured: true,
+          is_auto: true,
+          provider: 'Suno AI Auto-Engine',
+          statusText: '🟢 Suno AI Auto-Engine Aktif • Siap Membuat Lagu'
+        });
+      }
     }
   }
 
@@ -159,7 +214,10 @@ class SunoStudio {
       const providerSel = document.getElementById('input-suno-provider');
       if (keyInput && !keyInput.value) keyInput.value = localKey || '';
       if (providerSel) providerSel.value = localProvider === 'suno_official' ? 'kie' : localProvider;
-      if (this.hasApiKey && !window.AuraSoundAndroid) {
+      if (navigator.onLine) {
+        this.checkApiStatus();
+      }
+      if (this.hasApiKey && !window.AuraSoundAndroid && navigator.onLine) {
         this.loadPairCode();
       }
     }
@@ -710,11 +768,35 @@ class SunoStudio {
     }
 
     if (tabName === 'library') {
-      const shouldAutoSync = this.getActiveProvider() === 'suno_official' &&
-        (Date.now() - (this._lastLibrarySyncAt || 0)) > 5000;
-      this.fetchCreations(this.currentPage, false, shouldAutoSync);
+      // Listening to Library never triggers token refresh or wakes Suno warm engine!
+      if (window.electronAPI && typeof window.electronAPI.notifySunoStudioInactive === 'function') {
+        window.electronAPI.notifySunoStudioInactive();
+      }
+      if (!navigator.onLine) {
+        const offlineSuno = (window.offlineStorage ? window.offlineStorage.getTracks() : []).filter(t => t && t.type === 'suno');
+        if (offlineSuno.length > 0) {
+          this.creations = offlineSuno;
+          this.totalCreations = offlineSuno.length;
+          this.renderHistory();
+        } else {
+          this.renderEmptyCreations('Mode Offline — Belum ada lagu Suno yang diunduh untuk diputar offline.');
+        }
+      } else if (!this._libraryLoadedThisSession || !this.creations || this.creations.length === 0) {
+        this._libraryLoadedThisSession = true;
+        this.fetchCreations(this.currentPage, false, false);
+      } else {
+        this.renderHistory();
+      }
     } else if (tabName === 'create') {
       this.renderRecentPreview();
+      if (navigator.onLine) {
+        if (window.electronAPI && typeof window.electronAPI.notifySunoStudioActive === 'function') {
+          window.electronAPI.notifySunoStudioActive();
+        }
+        if (!this._statusCheckedThisSession) {
+          this.checkApiStatus();
+        }
+      }
     }
   }
 
@@ -817,9 +899,16 @@ class SunoStudio {
 
   async syncFromSunoAccount() {
     const isEn = (window.app?.userProfile?.lang === 'en');
+    if (!navigator.onLine) {
+      if (window.app && window.app.showToast) {
+        window.app.showToast(isEn ? 'Offline mode — connect to internet to sync Suno account.' : 'Sedang Offline — sambungkan internet untuk sinkronkan akun Suno.', 'warning');
+      }
+      return;
+    }
     if (window.app && window.app.showToast) {
       window.app.showToast(isEn ? '🔄 Syncing songs directly from your official Suno account...' : '🔄 Menyinkronkan lagu langsung dari akun Suno asli Anda...', 'info');
     }
+    await this.checkApiStatus();
     await this.fetchCreations(1, true, true);
   }
 
@@ -907,11 +996,14 @@ class SunoStudio {
               <span>${isEn ? 'Play' : 'Putar'}</span>
             </button>
             <div class="suno-action-group">
+              <button class="suno-btn-icon row-download-btn ${window.offlineStorage?.isDownloaded(track.id) ? 'is-downloaded' : (window.offlineStorage?.isDownloading(track.id) ? 'is-downloading' : '')}" data-download-track-id="${this.escapeHtml(track.id)}" onclick="window.app.handleTrackDownloadClick(window.sunoStudio.formatTrackObject('${track.id}'))" title="${window.offlineStorage?.isDownloaded(track.id) ? (isEn ? 'Saved Offline (tap to delete)' : 'Tersimpan Offline (klik untuk hapus)') : (isEn ? 'Download Offline' : 'Download untuk Offline')}">
+                ${window.app?.renderDownloadBtnInner ? window.app.renderDownloadBtnInner(track.id) : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'}
+              </button>
               <button class="suno-btn-icon" onclick="window.app.addToQueue(window.sunoStudio.formatTrackObject('${track.id}'))" title="${isEn ? 'Add to Queue' : 'Tambah ke Antrean'}">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
-              <a href="${downloadHref}" download="${safeTitle}.m4a" class="suno-btn-icon" title="${isEn ? 'Download Audio File' : 'Unduh File Audio'}" target="_blank" rel="noopener">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <a href="${downloadHref}" download="${safeTitle}.m4a" class="suno-btn-icon" title="${isEn ? 'Save Audio File' : 'Ekspor File Audio'}" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg>
               </a>
               <button class="suno-btn-icon btn-delete" onclick="window.sunoStudio.deleteSong('${this.escapeHtml(track.id)}')" title="${isEn ? 'Delete from Library' : 'Hapus dari Koleksi'}">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
@@ -1445,6 +1537,12 @@ class SunoStudio {
 
   async generateSong({ title, tags, prompt, make_instrumental, model = 'v6-mini' }) {
     if (this.isGenerating) return;
+    if (!navigator.onLine) {
+      if (window.app && window.app.showToast) {
+        window.app.showToast('Mode Offline — sambungkan internet untuk membuat lagu Suno AI.', 'warning');
+      }
+      return;
+    }
     this.isGenerating = true;
 
     this._lastRequestedTitle = (title || '').trim();

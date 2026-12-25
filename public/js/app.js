@@ -8,10 +8,21 @@ window.handleAuraThumbError = function (img, explicitId) {
   if (!img || img.tagName !== 'IMG') return false;
   if (img.classList && img.classList.contains('artist-hero-avatar')) return false;
   const rawId = explicitId || img.dataset.ytId || img.closest?.('[data-track-id]')?.dataset?.trackId || '';
+  const step = parseInt(img.dataset.fbStep || '0', 10);
+
+  // Offline cover fallback first (works even offline for downloaded tracks)
+  if (rawId && step === 0 && window.offlineStorage && window.offlineStorage.isDownloaded(rawId)) {
+    const offlineCover = window.offlineStorage.getCoverUrl(rawId);
+    if (offlineCover && img.src !== offlineCover) {
+      img.dataset.fbStep = '0.5';
+      img.src = offlineCover;
+      return true;
+    }
+  }
+
   const ytMatch = /^[a-zA-Z0-9_-]{11}$/.test(rawId)
     ? rawId
     : (img.src.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//)?.[1] || '');
-  const step = parseInt(img.dataset.fbStep || '0', 10);
 
   if (ytMatch && step === 0 && !img.src.includes(`i.ytimg.com/vi_webp/${ytMatch}/`)) {
     img.dataset.fbStep = '1';
@@ -34,8 +45,15 @@ window.handleAuraThumbError = function (img, explicitId) {
 
 window.setAuraThumbSrc = function (img, trackOrUrl, explicitId) {
   if (!img) return;
-  const url = (typeof trackOrUrl === 'string' ? trackOrUrl : trackOrUrl?.thumbnail) || '/images/supermix.jpg';
   const id = explicitId || (typeof trackOrUrl === 'object' ? trackOrUrl?.id : '') || '';
+  let url = (typeof trackOrUrl === 'string' ? trackOrUrl : trackOrUrl?.thumbnail) || '/images/supermix.jpg';
+  // Prefer local offline cover automatically when offline or already using offline cover
+  if (id && window.offlineStorage && window.offlineStorage.isDownloaded(id)) {
+    const offlineCover = window.offlineStorage.getCoverUrl(id);
+    if (offlineCover && (navigator.onLine === false || url.includes('/__offline/'))) {
+      url = offlineCover;
+    }
+  }
   delete img.dataset.fbStep;
   if (id) img.dataset.ytId = id;
   else delete img.dataset.ytId;
@@ -237,6 +255,7 @@ class App {
     try { this.checkPWAInstall(); } catch (e) { console.error('Error checking PWA install:', e); }
     try { this.initEntranceAnimation(); } catch (e) { console.error('Error in entrance animation:', e); }
     try { this.initSmartNetworkAndLifecycle(); } catch (e) { console.error('Error in smart network lifecycle:', e); }
+    try { this.setupOfflineNetworkHandling(); } catch (e) { console.error('Error setting up offline mode:', e); }
     try { if (window.auraRewind) window.auraRewind.init(this); } catch (e) { console.error('Error initializing Aura Rewind:', e); }
   }
 
@@ -3851,6 +3870,45 @@ class App {
       return;
     }
 
+    // 1b. Offline Mode / Downloaded Track Lyrics: load saved lyrics locally (0 network calls!)
+    if (window.offlineStorage && trackId && window.offlineStorage.isDownloaded(trackId)) {
+      try {
+        const savedLyrics = await window.offlineStorage.getLyrics(trackId);
+        if (savedLyrics && Array.isArray(savedLyrics.parsedLyrics) && savedLyrics.parsedLyrics.length > 0) {
+          if (this.currentLyricsTrackId !== trackId) return;
+          this.currentLyricsData = savedLyrics.parsedLyrics;
+          this.currentLyricsLang = savedLyrics.lang || null;
+          this.currentHasRomaji = Boolean(savedLyrics.hasRomaji);
+          this.hasWordSync = Boolean(savedLyrics.hasWordSync);
+          track._parsedLyrics = savedLyrics.parsedLyrics;
+          track._lyricsType = savedLyrics.type || 'synced';
+          track._lyricsLang = savedLyrics.lang || null;
+          track._hasRomaji = this.currentHasRomaji;
+          track._hasWordSync = this.hasWordSync;
+          track._braccatoLyrics = savedLyrics.braccatoLyrics || null;
+          track._lyricsEngineVersion = 'v85';
+          track._cachedForTrackId = trackId;
+          track._cachedForAudioMode = this.currentAudioMode;
+          track._cachedForVideoId = activeVideoId;
+          this.displayLyricsList(this.currentLyricsData, track._lyricsType, track._lyricsLang, this.currentHasRomaji, this.hasWordSync, track._braccatoLyrics);
+          const curTime = this.getCurrentPlaybackTime();
+          this.updateActiveLyricsLine(curTime);
+          return;
+        }
+      } catch (_) {}
+    }
+
+    // If offline and no saved lyrics found, display clean offline state without failing network calls
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (this.cinemaLyricsBadge) {
+        this.cinemaLyricsBadge.style.display = 'inline-flex';
+        this.cinemaLyricsBadge.className = 'cinema-lyrics-badge';
+        this.cinemaLyricsBadge.textContent = 'MODE OFFLINE';
+      }
+      this.displayLyricsList([], 'plain');
+      return;
+    }
+
     // 2. If it's a Suno AI track, prioritize official neural word-level aligned lyrics from Suno
     if (track.type === 'suno') {
       if (this.cinemaLyricsBadge) {
@@ -5258,7 +5316,9 @@ class App {
     const prevTab = this.activeTab;
     this.activeTab = tabName;
     if (window.electronAPI) {
-      if (tabName === 'suno' && typeof window.electronAPI.notifySunoStudioActive === 'function') {
+      const isOnline = navigator.onLine !== false;
+      const inCreateSubtab = !window.sunoStudio || window.sunoStudio.currentSubTab !== 'library';
+      if (tabName === 'suno' && isOnline && inCreateSubtab && typeof window.electronAPI.notifySunoStudioActive === 'function') {
         window.electronAPI.notifySunoStudioActive();
       } else if (prevTab === 'suno' && tabName !== 'suno' && typeof window.electronAPI.notifySunoStudioInactive === 'function') {
         window.electronAPI.notifySunoStudioInactive();
@@ -5285,19 +5345,32 @@ class App {
     }
 
     // Specific tab triggers
-    if (tabName === 'suno') {
-      window.sunoStudio.renderHistory();
+    if (tabName === 'offline') {
+      this.renderOfflineView();
+    } else if (tabName === 'suno') {
+      if (window.sunoStudio) {
+        if (navigator.onLine === false && window.sunoStudio.currentSubTab !== 'library') {
+          window.sunoStudio.switchSubTab('library');
+        } else {
+          window.sunoStudio.renderHistory();
+        }
+      }
     } else if (tabName === 'favorites') {
       this.renderFavorites();
     } else if (tabName === 'playlists') {
       this.renderPlaylists();
-      this.syncPlaylistsFromServer();
+      if (navigator.onLine !== false) this.syncPlaylistsFromServer();
     } else if (tabName === 'home') {
       this.closeHomeAlbumDetail();
-      if (!this.hasChosenTaste()) {
+      if (navigator.onLine === false) {
+        this.renderOfflineFallbackInContainer('ytm-home-content', 'Beranda membutuhkan koneksi internet');
+      } else if (!this.hasChosenTaste()) {
         this.renderHomeForSkippedUser();
       }
     } else if (tabName === 'search') {
+      if (navigator.onLine === false) {
+        this.renderOfflineFallbackInContainer('search-results', 'Pencarian online membutuhkan koneksi internet');
+      }
       const isMobile = window.innerWidth <= 768;
       const searchPageInput = document.getElementById('search-page-input');
       const searchInput = document.getElementById('search-input');
@@ -9106,19 +9179,36 @@ class App {
     const listKey = options.listKey || 'search';
     this.registerTrackList(listKey, tracks);
 
-    container.innerHTML = tracks.map((track, idx) => `
+    container.innerHTML = tracks.map((track, idx) => {
+      const isDownloaded = Boolean(window.offlineStorage && window.offlineStorage.isDownloaded(track.id));
+      const isDownloading = Boolean(window.offlineStorage && window.offlineStorage.isDownloading(track.id));
+      const offlineCover = (isDownloaded && window.offlineStorage) ? window.offlineStorage.getCoverUrl(track.id) : null;
+      const thumbSrc = (options.isOfflineList || navigator.onLine === false) && offlineCover
+        ? offlineCover
+        : (track.thumbnail || offlineCover || '/images/supermix.jpg');
+      return `
       <div class="track-row ${this.currentTrack?.id === track.id ? 'active' : ''}" data-track-id="${track.id}" data-index="${idx + 1}" onclick="window.app.playFromRegistry('${listKey}', ${idx})">
         <span class="track-number">${this.currentTrack?.id === track.id ? '▶' : idx + 1}</span>
-        <img src="${track.thumbnail}" alt="${track.title}" class="track-row-thumb" loading="lazy" onerror="window.handleAuraThumbError(this)">
+        <img src="${thumbSrc}" alt="${track.title}" class="track-row-thumb" loading="lazy" data-yt-id="${track.id}" onerror="window.handleAuraThumbError(this, '${track.id}')">
         <div class="track-row-details">
           <div class="track-row-title">
             ${track.title}
+            ${isDownloaded ? `<span class="track-tag-badge track-tag-offline">OFFLINE</span>` : ''}
             ${track.isOfficial ? `<span class="track-tag-badge track-tag-official">OFFICIAL</span>` : (track.tag === 'NON-OFFICIAL' ? `<span class="track-tag-badge track-tag-nonofficial">COVER / REMIX</span>` : '')}
           </div>
           <div class="track-row-artist">${this.renderArtistLinks(track.artist)}</div>
         </div>
-        <span class="track-row-duration">${track.duration}</span>
+        <span class="track-row-duration">${track.duration || ''}</span>
         <div class="track-row-actions" onclick="event.stopPropagation()">
+          ${options.isOfflineList ? `
+            <button class="icon-btn" onclick="window.app.deleteOfflineTrackWithConfirm('${track.id}')" title="${isEn ? 'Delete Offline File' : 'Hapus File Offline'}" style="color: #f87171;">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+          ` : `
+            <button class="icon-btn row-download-btn ${isDownloaded ? 'is-downloaded' : (isDownloading ? 'is-downloading' : '')}" data-download-track-id="${track.id}" onclick="window.app.handleDownloadFromRegistry('${listKey}', ${idx})" title="${isDownloaded ? (isEn ? 'Saved Offline (click to remove)' : 'Tersimpan Offline (klik untuk hapus)') : (isEn ? 'Download Offline' : 'Download untuk Offline')}">
+              ${this.renderDownloadBtnInner(track.id)}
+            </button>
+          `}
           <button class="icon-btn row-fav-btn ${this.isFavorited(track.id) ? 'active' : ''}" data-fav-track-id="${track.id}" onclick="window.app.toggleFavoriteFromRegistry('${listKey}', ${idx})" title="${this.isFavorited(track.id) ? (isEn ? 'Remove from Liked' : 'Hapus dari Favorit') : (isEn ? 'Like' : 'Suka')}">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="${this.isFavorited(track.id) ? '#10b981' : 'none'}" stroke="${this.isFavorited(track.id) ? '#10b981' : 'currentColor'}" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
           </button>
@@ -9131,8 +9221,8 @@ class App {
             </button>
           ` : ''}
         </div>
-      </div>
-    `).join('');
+      </div>`;
+    }).join('');
   }
 
   // ==========================================
@@ -9557,6 +9647,81 @@ class App {
         }
       }
     });
+
+    // 0. Permanent Offline Storage: ALWAYS checked FIRST (0 KB even while online!)
+    this._isPlayingFromOffline = false;
+    if (window.offlineStorage && track.id && window.offlineStorage.isDownloaded(track.id)) {
+      try {
+        const offlineUrl = await window.offlineStorage.getAudioUrl(track.id);
+        if (this._playTrackSeq !== playSeq) return;
+        if (offlineUrl) {
+          this._isPlayingFromCache = true;
+          this._isPlayingFromOffline = true;
+          console.log(`[OfflineMode] Playing "${track.title}" directly from local storage (0 KB used!)`);
+          this.currentAudioMode = 'native';
+          if (window.ytPlayer) window.ytPlayer.stop();
+          if (window.audioEngine) {
+            if (typeof window.audioEngine.setAudioPlaybackMode === 'function') {
+              window.audioEngine.setAudioPlaybackMode('native');
+            }
+            window.audioEngine.resume();
+          }
+
+          if (this.badgeSourceText) {
+            this.badgeSourceText.textContent = track.type === 'suno' ? 'SUNO • OFFLINE' : 'OFFLINE • HI-FI';
+          }
+          if (this.badgeSource) {
+            this.badgeSource.className = 'player-hifi-badge badge-offline';
+          }
+
+          const offlineCover = window.offlineStorage.getCoverUrl(track.id);
+          if (offlineCover && (navigator.onLine === false || !track.thumbnail || track.thumbnail.includes('/__offline/'))) {
+            track = { ...track, thumbnail: offlineCover };
+            this.currentTrack = track;
+            window.setAuraThumbSrc(this.playerThumb, track);
+            window.setAuraThumbSrc(this.playerVinylLabelImg, track);
+            window.setAuraThumbSrc(this.cinemaVinylThumb, track);
+            this.syncCinemaTrackInfo();
+          }
+
+          if (!this.queue || this.queue.length === 0) {
+            this.queue = [track];
+            this.queueIndex = 0;
+          } else {
+            const existingIdx = this.queue.findIndex(t => t.id === track.id);
+            if (existingIdx !== -1) this.queueIndex = existingIdx;
+            else {
+              this.queue.unshift(track);
+              this.queueIndex = 0;
+            }
+          }
+
+          this.nativeAudio.src = offlineUrl;
+          const playPromise = this.nativeAudio.play();
+          if (playPromise !== undefined) {
+            playPromise.then(() => {
+              this.updatePlayState(true);
+            }).catch(err => {
+              if (err.name !== 'AbortError') console.warn('Offline audio playback error:', err);
+            });
+          }
+          this.updateMediaSession(track);
+          this.renderCinemaLyrics(track, null, true);
+          this.updateEqStatusBanner();
+          this.persistPlaybackState();
+          this.syncCurrentTrackDownloadButtons();
+          return;
+        }
+      } catch (offErr) {
+        console.warn('[OfflineMode] Read error:', offErr);
+      }
+    }
+
+    // If device is offline and track is not downloaded, stop gracefully
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.showToast('Lagu ini belum di-download untuk Mode Offline.', 'warning');
+      return;
+    }
 
     // Smart Audio Cache: Instant playback & 0 KB network consumption on replay
     let cachedBlob = null;
@@ -11269,6 +11434,10 @@ class App {
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
                   ${isEn ? 'Shuffle' : 'Acak (Shuffle)'}
                 </button>
+                <button class="btn-sidebar-action" onclick="window.app.downloadAllPlaylist('${pl.id}')">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  ${isEn ? 'Download All' : 'Download Semua'}
+                </button>
                 <button class="btn-sidebar-action" onclick="window.app.deletePlaylist('${pl.id}')" style="color: #f87171; border-color: rgba(239, 68, 68, 0.3);">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                   ${isEn ? 'Delete Playlist' : 'Hapus Playlist'}
@@ -11761,7 +11930,342 @@ class App {
       }
     }
 
+    this.syncCurrentTrackDownloadButtons();
     this.syncDynamicIsland(true);
+  }
+
+  // ==========================================
+  // OFFLINE MODE UI, DOWNLOADS & NETWORK FLOW
+  // ==========================================
+  renderDownloadBtnInner(trackId) {
+    if (window.offlineStorage && trackId) {
+      if (window.offlineStorage.isDownloading(trackId)) {
+        const pct = window.offlineStorage.getDownloadProgress(trackId);
+        return `<span class="dl-pct-label">${pct > 0 ? pct + '%' : '…'}</span>`;
+      }
+      if (window.offlineStorage.isDownloaded(trackId)) {
+        return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" fill="rgba(16,185,129,0.16)" stroke="#10b981"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>`;
+      }
+    }
+    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+  }
+
+  syncDownloadButtonForTrack(trackId) {
+    if (!trackId) return;
+    const isDownloaded = Boolean(window.offlineStorage?.isDownloaded(trackId));
+    const isDownloading = Boolean(window.offlineStorage?.isDownloading(trackId));
+    const safeSel = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(trackId) : trackId;
+    document.querySelectorAll(`[data-download-track-id="${safeSel}"]`).forEach(btn => {
+      btn.classList.toggle('is-downloaded', isDownloaded);
+      btn.classList.toggle('is-downloading', isDownloading);
+      btn.innerHTML = this.renderDownloadBtnInner(trackId);
+      btn.title = isDownloading
+        ? 'Sedang mengunduh...'
+        : (isDownloaded ? 'Tersimpan Offline (klik untuk hapus)' : 'Download untuk Offline');
+    });
+    if (this.currentTrack && this.currentTrack.id === trackId) {
+      this.syncCurrentTrackDownloadButtons();
+    }
+  }
+
+  syncCurrentTrackDownloadButtons() {
+    const tid = this.currentTrack?.id || '';
+    const isDownloaded = Boolean(tid && window.offlineStorage?.isDownloaded(tid));
+    const isDownloading = Boolean(tid && window.offlineStorage?.isDownloading(tid));
+    ['btn-player-download', 'cinema-btn-download'].forEach(elId => {
+      const btn = document.getElementById(elId);
+      if (!btn) return;
+      btn.classList.toggle('is-downloaded', isDownloaded);
+      btn.classList.toggle('is-downloading', isDownloading);
+      btn.innerHTML = this.renderDownloadBtnInner(tid);
+      btn.title = isDownloading
+        ? 'Sedang mengunduh...'
+        : (isDownloaded ? 'Tersimpan Offline (klik untuk hapus)' : 'Download untuk Offline');
+    });
+  }
+
+  syncAllDownloadButtons() {
+    document.querySelectorAll('[data-download-track-id]').forEach(btn => {
+      const tid = btn.getAttribute('data-download-track-id');
+      if (tid) {
+        const isDownloaded = Boolean(window.offlineStorage?.isDownloaded(tid));
+        const isDownloading = Boolean(window.offlineStorage?.isDownloading(tid));
+        btn.classList.toggle('is-downloaded', isDownloaded);
+        btn.classList.toggle('is-downloading', isDownloading);
+        btn.innerHTML = this.renderDownloadBtnInner(tid);
+      }
+    });
+    this.syncCurrentTrackDownloadButtons();
+  }
+
+  updateOfflineBadges() {
+    const count = window.offlineStorage ? window.offlineStorage.getStats().count : 0;
+    ['sidebar-offline-badge', 'mobile-offline-badge'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = count > 99 ? '99+' : String(count);
+      el.style.display = count > 0 ? 'inline-flex' : 'none';
+    });
+  }
+
+  handleDownloadFromRegistry(listKey, idx) {
+    const list = this._trackRegistries?.[listKey];
+    if (!Array.isArray(list) || !list[idx]) return;
+    this.handleTrackDownloadClick(list[idx]);
+  }
+
+  async handleTrackDownloadClick(track) {
+    if (!track || !track.id || !window.offlineStorage) return;
+    if (window.offlineStorage.isDownloading(track.id)) {
+      this.showToast('Lagu sedang diunduh...', 'info');
+      return;
+    }
+    if (window.offlineStorage.isDownloaded(track.id)) {
+      await this.deleteOfflineTrackWithConfirm(track.id, track.title);
+      return;
+    }
+    if (!window.offlineStorage.isDeviceOnline()) {
+      this.showToast('Sambungkan internet untuk mengunduh lagu.', 'warning');
+      return;
+    }
+    try {
+      this.showToast(`Mengunduh "${track.title}" untuk offline...`, 'info');
+      await window.offlineStorage.downloadTrack(track);
+      this.showToast(`"${track.title}" tersimpan untuk Offline!`, 'success');
+    } catch (err) {
+      this.showToast(`Gagal mengunduh: ${err?.message || 'Coba lagi'}`, 'error');
+    }
+  }
+
+  async deleteOfflineTrackWithConfirm(trackId, title = '') {
+    const label = title || window.offlineStorage?.getTrackMeta(trackId)?.title || 'lagu ini';
+    if (!confirm(`Hapus "${label}" dari penyimpanan Offline?`)) return;
+    const ok = await window.offlineStorage.deleteTrack(trackId);
+    if (ok) {
+      this.showToast(`"${label}" dihapus dari Offline.`, 'info');
+      if (this.activeTab === 'offline') this.renderOfflineView();
+    }
+  }
+
+  async downloadAllFavorites() {
+    if (!this.favorites || this.favorites.length === 0) {
+      this.showToast('Belum ada lagu favorit.', 'info');
+      return;
+    }
+    if (!navigator.onLine) {
+      this.showToast('Sambungkan internet untuk mengunduh lagu.', 'warning');
+      return;
+    }
+    const pending = this.favorites.filter(t => t && t.id && !window.offlineStorage?.isDownloaded(t.id));
+    if (pending.length === 0) {
+      this.showToast('Semua lagu favorit sudah tersimpan offline!', 'success');
+      return;
+    }
+    this.showToast(`Mengunduh ${pending.length} lagu favorit secara berurutan...`, 'info');
+    const res = await window.offlineStorage.downloadQueue(pending);
+    this.showToast(`Selesai: ${res.completed} berhasil${res.failed ? `, ${res.failed} gagal` : ''}.`, res.failed ? 'warning' : 'success');
+  }
+
+  async downloadAllPlaylist(playlistId) {
+    const pl = (this.playlists || []).find(p => p.id === playlistId) || (this.currentPlaylistDetail?.id === playlistId ? this.currentPlaylistDetail : null);
+    const tracks = pl?.tracks || [];
+    if (tracks.length === 0) {
+      this.showToast('Playlist kosong.', 'info');
+      return;
+    }
+    if (!navigator.onLine) {
+      this.showToast('Sambungkan internet untuk mengunduh lagu.', 'warning');
+      return;
+    }
+    const pending = tracks.filter(t => t && t.id && !window.offlineStorage?.isDownloaded(t.id));
+    if (pending.length === 0) {
+      this.showToast('Semua lagu di playlist ini sudah tersimpan offline!', 'success');
+      return;
+    }
+    this.showToast(`Mengunduh ${pending.length} lagu dari "${pl.title}" secara berurutan...`, 'info');
+    const res = await window.offlineStorage.downloadQueue(pending);
+    this.showToast(`Selesai: ${res.completed} berhasil${res.failed ? `, ${res.failed} gagal` : ''}.`, res.failed ? 'warning' : 'success');
+  }
+
+  renderOfflineView() {
+    if (!window.offlineStorage) return;
+    const stats = window.offlineStorage.getStats();
+    const folderInfo = window.offlineStorage.getFolderInfo();
+    const statsEl = document.getElementById('offline-stats-text');
+    if (statsEl) {
+      statsEl.textContent = `${stats.count} lagu tersimpan • ${stats.totalMb} MB`;
+    }
+
+    const folderRow = document.getElementById('offline-folder-row');
+    const folderPathEl = document.getElementById('offline-folder-path');
+    const chooseBtn = document.getElementById('btn-offline-choose-folder');
+    const resetBtn = document.getElementById('btn-offline-reset-folder');
+    const openBtn = document.getElementById('btn-offline-open-folder');
+
+    if (window.offlineStorage.canChooseFolder()) {
+      if (folderRow) folderRow.style.display = 'inline-flex';
+      if (folderPathEl) folderPathEl.textContent = folderInfo.label || folderInfo.folder || 'Default';
+      if (chooseBtn) chooseBtn.style.display = 'inline-flex';
+      if (resetBtn) resetBtn.style.display = folderInfo.isDefault ? 'none' : 'inline-flex';
+    } else {
+      if (folderRow) folderRow.style.display = 'inline-flex';
+      if (folderPathEl) folderPathEl.textContent = 'Penyimpanan Browser (Offline)';
+      if (chooseBtn) chooseBtn.style.display = 'none';
+      if (resetBtn) resetBtn.style.display = 'none';
+    }
+    if (openBtn) openBtn.style.display = window.offlineStorage.canOpenFolder() ? 'inline-flex' : 'none';
+
+    const query = (this._offlineSearchQuery || '').trim().toLowerCase();
+    const allTracks = window.offlineStorage.getTracks();
+    const filtered = query
+      ? allTracks.filter(t => (t.title || '').toLowerCase().includes(query) || (t.artist || '').toLowerCase().includes(query))
+      : allTracks;
+
+    const container = document.getElementById('offline-tracks-container');
+    if (!container) return;
+
+    if (allTracks.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📥</div>
+          <h3>Belum ada lagu offline</h3>
+          <p>Tekan ikon download (⬇) pada lagu mana pun untuk menyimpan audio, cover, dan lirik agar bisa diputar tanpa internet.</p>
+          <button type="button" class="btn-generate-ai" style="width:auto; padding:10px 22px; margin-top:14px;" onclick="window.app.switchTab('home')">Jelajahi Lagu</button>
+        </div>
+      `;
+      return;
+    }
+
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🔍</div>
+          <h3>Tidak ada lagu offline yang cocok</h3>
+          <p>Tidak ditemukan hasil untuk "${query}".</p>
+        </div>
+      `;
+      return;
+    }
+
+    this.renderTrackList(filtered, container, { listKey: 'offline', isOfflineList: true });
+  }
+
+  filterOfflineTracks(query) {
+    this._offlineSearchQuery = String(query || '');
+    this.renderOfflineView();
+  }
+
+  playAllOffline(shuffle = false) {
+    const tracks = window.offlineStorage ? window.offlineStorage.getTracks() : [];
+    if (tracks.length === 0) {
+      this.showToast('Belum ada lagu offline untuk diputar.', 'info');
+      return;
+    }
+    const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks;
+    this.queue = list;
+    this.queueIndex = 0;
+    this.queueMode = 'collection';
+    this.playTrack(list[0]);
+  }
+
+  async chooseOfflineFolder() {
+    if (!window.offlineStorage) return;
+    const res = await window.offlineStorage.chooseFolder();
+    if (res && !res.pending && res.ok && !res.canceled) {
+      this.showToast(`Folder simpan diubah ke: ${res.folder}`, 'success');
+      this.renderOfflineView();
+    } else if (res && res.error) {
+      this.showToast(res.error, 'error');
+    }
+  }
+
+  async resetOfflineFolder() {
+    if (!window.offlineStorage) return;
+    const res = await window.offlineStorage.resetFolder();
+    if (res && res.ok) {
+      this.showToast('Lokasi simpan dikembalikan ke folder default.', 'success');
+      this.renderOfflineView();
+    }
+  }
+
+  async openOfflineFolder() {
+    if (!window.offlineStorage) return;
+    const res = await window.offlineStorage.openFolder();
+    if (res && !res.ok && res.error) {
+      this.showToast(res.error, 'error');
+    }
+  }
+
+  async clearAllOfflineTracks() {
+    const stats = window.offlineStorage ? window.offlineStorage.getStats() : { count: 0 };
+    if (stats.count === 0) return;
+    if (!confirm(`Hapus semua ${stats.count} lagu offline (${stats.totalMb} MB)?`)) return;
+    await window.offlineStorage.deleteAll();
+    this.showToast('Semua lagu offline telah dihapus.', 'info');
+    this.renderOfflineView();
+  }
+
+  renderOfflineFallbackInContainer(containerId, titleText) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    if (container.children && container.children.length > 0 && !container.querySelector('.loading-spinner')) return;
+    container.innerHTML = `
+      <div class="empty-state offline-fallback-card">
+        <div class="empty-icon">📡</div>
+        <h3>${titleText || 'Sedang Mode Offline'}</h3>
+        <p>Sambungkan internet untuk memuat konten online, atau putar lagu yang sudah Anda unduh di Tab Offline.</p>
+        <button type="button" class="btn-generate-ai" style="width:auto; padding:10px 22px; margin-top:14px;" onclick="window.app.switchTab('offline')">Buka Lagu Offline</button>
+      </div>
+    `;
+  }
+
+  setupOfflineNetworkHandling() {
+    const banner = document.getElementById('offline-mode-banner');
+    const applyNetworkUI = (online, autoSwitch = false) => {
+      if (banner) {
+        banner.style.display = online ? 'none' : 'flex';
+      }
+      document.body.classList.toggle('app-is-offline', !online);
+      if (!online && autoSwitch && this.activeTab !== 'offline') {
+        this.switchTab('offline');
+      }
+      if (online && this.activeTab === 'home') {
+        const homeEl = document.getElementById('ytm-home-content');
+        if (homeEl && homeEl.querySelector('.offline-fallback-card')) {
+          this.loadYTMHome('all');
+        }
+      }
+    };
+
+    window.addEventListener('aurasound-offline-updated', () => {
+      this.updateOfflineBadges();
+      this.syncAllDownloadButtons();
+      if (this.activeTab === 'offline') {
+        this.renderOfflineView();
+      }
+    });
+
+    window.addEventListener('aurasound-offline-progress', (e) => {
+      const tid = e.detail?.trackId;
+      if (tid) this.syncDownloadButtonForTrack(tid);
+    });
+
+    window.addEventListener('offline', () => {
+      applyNetworkUI(false, false);
+      this.showToast('Koneksi terputus — beralih ke Mode Offline.', 'warning');
+    });
+
+    window.addEventListener('online', () => {
+      applyNetworkUI(true, false);
+      this.showToast('Koneksi kembali online!', 'success');
+      // NOTE: Intentionally do NOT call Suno refresh here (stays strictly on-demand!)
+    });
+
+    const isInitiallyOnline = window.offlineStorage ? window.offlineStorage.isDeviceOnline() : (navigator.onLine !== false);
+    this.updateOfflineBadges();
+    if (!isInitiallyOnline) {
+      applyNetworkUI(false, true);
+    }
   }
 
   renderFavorites() {

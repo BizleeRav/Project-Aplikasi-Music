@@ -44,5 +44,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   clearRendererMemoryCache: () => {
     try { webFrame.clearCache(); } catch (_) {}
-  }
+  },
+  // Desktop Offline Storage IPC
+  getOfflineFolder: () => ipcRenderer.invoke('offline-get-folder'),
+  selectOfflineFolder: () => ipcRenderer.invoke('offline-select-folder'),
+  resetOfflineFolder: () => ipcRenderer.invoke('offline-reset-folder'),
+  openOfflineFolder: () => ipcRenderer.invoke('offline-open-folder')
 });

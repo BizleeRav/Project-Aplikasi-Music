@@ -2458,3 +2458,37 @@
     padding: 0 !important;
   }
 }
+
+/* Mobile Offline Mode polish (keeps bottom nav at 5 tabs & header uncluttered) */
+@media (max-width: 768px) {
+  .btn-top-offline-shortcut {
+    display: inline-flex !important;
+    flex-shrink: 0;
+    width: 34px !important;
+    height: 34px !important;
+  }
+
+  .offline-mode-banner {
+    padding: 8px 12px;
+    font-size: 0.76rem;
+    gap: 8px;
+  }
+
+  .offline-hero-header {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  .offline-actions-bar {
+    width: 100%;
+  }
+
+  .offline-actions-bar button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  #btn-player-download {
+    display: none;
+  }
+}
