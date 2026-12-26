@@ -15173,3 +15173,163 @@ body.app-background-paused .aura-ambient-orb {
     display: inline-flex;
   }
 }
+
+/* ==========================================================================
+   Lyrics Text Size Zoom Control (S / M / L / XL / TV for Laptop & Mobile)
+   ========================================================================== */
+.cinema-lyrics-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  height: 24px;
+  padding: 0 2px;
+  margin-right: 8px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.cinema-zoom-btn {
+  height: 100%;
+  padding: 0 7px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #cbd5e1;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  touch-action: manipulation;
+  transition: background 0.18s ease, color 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.cinema-zoom-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.cinema-zoom-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.cinema-zoom-level {
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cinema-zoom-level:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.cinema-zoom-level.is-zoomed {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+}
+
+.cinema-zoom-level.is-tv {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.35), rgba(168, 85, 247, 0.4));
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+.studio-cinema-overlay.cinema-motion-active .cinema-lyrics-zoom-group {
+  display: none !important;
+}
+
+.cinema-lyrics-panel {
+  --cinema-lyric-scale: 1;
+  --blyrics-font-size: calc(clamp(1.65rem, 2.7vw, 2.45rem) * var(--cinema-lyric-scale, 1));
+}
+
+.cinema-lyrics-panel .cinema-lyric-line,
+.cinema-lyrics-panel .cinema-lyric-line.active {
+  font-size: calc(clamp(1.22rem, 2.4vh, 1.6rem) * var(--cinema-lyric-scale, 1));
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.cinema-lyrics-panel[data-lyrics-size="xl"] .cinema-lyric-line,
+.cinema-lyrics-panel[data-lyrics-size="xl"] .cinema-lyric-line.active {
+  line-height: 1.35;
+}
+
+.cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyric-line,
+.cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyric-line.active {
+  line-height: 1.28;
+  padding: 12px 18px;
+}
+
+.cinema-lyrics-panel[data-lyrics-size="xl"] .cinema-lyric-line.active,
+.cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyric-line.active {
+  transform: scale(1.012);
+}
+
+.cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyrics-stream {
+  gap: 20px;
+  padding-bottom: 140px;
+}
+
+@media (max-width: 768px) {
+  .cinema-lyrics-header-right {
+    gap: 5px !important;
+  }
+
+  .cinema-lyrics-zoom-group {
+    height: 26px !important;
+    margin-right: 0 !important;
+  }
+
+  .cinema-zoom-btn {
+    padding: 0 6px !important;
+    font-size: 0.68rem !important;
+  }
+
+  .cinema-lyrics-panel .cinema-lyric-line,
+  .cinema-lyrics-panel .cinema-lyric-line.active {
+    font-size: calc(1.12rem * var(--cinema-lyric-scale, 1)) !important;
+    overflow-wrap: break-word !important;
+    word-wrap: break-word !important;
+    max-width: 100% !important;
+  }
+
+  .cinema-lyrics-panel[data-lyrics-size="xl"] .cinema-lyric-line,
+  .cinema-lyrics-panel[data-lyrics-size="xl"] .cinema-lyric-line.active {
+    line-height: 1.32 !important;
+  }
+
+  .cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyric-line,
+  .cinema-lyrics-panel[data-lyrics-size="tv"] .cinema-lyric-line.active {
+    line-height: 1.25 !important;
+    padding: 10px 12px !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .cinema-lyrics-header-left span {
+    display: none !important;
+  }
+}
