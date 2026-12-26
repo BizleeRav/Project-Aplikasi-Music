@@ -356,6 +356,9 @@ class App {
     this.btnLyricsSizeDown = document.getElementById('btn-lyrics-size-down');
     this.btnLyricsSizeCycle = document.getElementById('btn-lyrics-size-cycle');
     this.btnLyricsSizeUp = document.getElementById('btn-lyrics-size-up');
+    this.btnAmbientSizeDown = document.getElementById('btn-ambient-size-down');
+    this.btnAmbientSizeCycle = document.getElementById('btn-ambient-size-cycle');
+    this.btnAmbientSizeUp = document.getElementById('btn-ambient-size-up');
     this.cinemaLyricsSize = (() => {
       try {
         const saved = localStorage.getItem('aurasound_cinema_lyrics_size');
@@ -2090,6 +2093,15 @@ class App {
     if (this.btnLyricsSizeCycle) {
       this.btnLyricsSizeCycle.addEventListener('click', () => this.cycleCinemaLyricsSize());
     }
+    if (this.btnAmbientSizeDown) {
+      this.btnAmbientSizeDown.addEventListener('click', () => this.stepCinemaLyricsSize(-1));
+    }
+    if (this.btnAmbientSizeUp) {
+      this.btnAmbientSizeUp.addEventListener('click', () => this.stepCinemaLyricsSize(1));
+    }
+    if (this.btnAmbientSizeCycle) {
+      this.btnAmbientSizeCycle.addEventListener('click', () => this.cycleCinemaLyricsSize());
+    }
     this.applyCinemaLyricsSizeUI(false);
 
     // Motion Lyrics Mode Toggle & Style Picker (Cinema)
@@ -2322,7 +2334,7 @@ class App {
       if (this.cinemaModal && this.cinemaModal.classList.contains('active')) {
         if (e.key === 'Escape') {
           this.closeStudioCinema();
-        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !this.isCinemaMotionMode && !this.isCinemaAmbientMode) {
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !this.isCinemaMotionMode) {
           if (e.key === '+' || e.key === '=') {
             e.preventDefault();
             this.stepCinemaLyricsSize(1);
@@ -3447,9 +3459,14 @@ class App {
       panel.style.setProperty('--cinema-lyric-scale', String(preset.scale));
       panel.setAttribute('data-lyrics-size', preset.id);
     }
+    const ambientLyrics = document.getElementById('cinema-ambient-lyrics');
+    if (ambientLyrics) {
+      ambientLyrics.setAttribute('data-lyrics-size', preset.id);
+    }
+    const titleText = `Ukuran Lirik: ${preset.desc} (${preset.label}) — klik untuk ganti`;
     if (this.btnLyricsSizeCycle) {
       this.btnLyricsSizeCycle.textContent = preset.label;
-      this.btnLyricsSizeCycle.title = `Ukuran Lirik: ${preset.desc} (${preset.label}) — klik untuk ganti`;
+      this.btnLyricsSizeCycle.title = titleText;
       this.btnLyricsSizeCycle.classList.toggle('is-zoomed', preset.id !== 'm');
       this.btnLyricsSizeCycle.classList.toggle('is-tv', preset.id === 'tv');
     }
@@ -3459,7 +3476,19 @@ class App {
     if (this.btnLyricsSizeUp) {
       this.btnLyricsSizeUp.disabled = curIdx >= presets.length - 1;
     }
-    if (recenter && this.cinemaLyricsStream && this.activeLyricIdx >= 0) {
+    if (this.btnAmbientSizeCycle) {
+      this.btnAmbientSizeCycle.textContent = preset.label;
+      this.btnAmbientSizeCycle.title = titleText;
+      this.btnAmbientSizeCycle.classList.toggle('is-zoomed', preset.id !== 'm');
+      this.btnAmbientSizeCycle.classList.toggle('is-tv', preset.id === 'tv');
+    }
+    if (this.btnAmbientSizeDown) {
+      this.btnAmbientSizeDown.disabled = curIdx <= 0;
+    }
+    if (this.btnAmbientSizeUp) {
+      this.btnAmbientSizeUp.disabled = curIdx >= presets.length - 1;
+    }
+    if (recenter && !this.isCinemaAmbientMode && this.cinemaLyricsStream && this.activeLyricIdx >= 0) {
       requestAnimationFrame(() => {
         const stream = this.cinemaLyricsStream;
         if (!stream) return;
@@ -3580,6 +3609,7 @@ class App {
       this.btnAmbientRomajiToggle.style.display = this.currentHasRomaji ? 'inline-flex' : 'none';
       this.btnAmbientRomajiToggle.classList.toggle('active', Boolean(this.isRomajiEnabled));
     }
+    this.applyCinemaLyricsSizeUI(false);
   }
 
   getAmbientTrackDuration() {

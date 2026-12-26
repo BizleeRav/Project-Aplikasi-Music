@@ -15333,3 +15333,101 @@ body.app-background-paused .aura-ambient-orb {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   Ambient Mode Lyrics Text Size Zoom (Synced S / M / L / XL / TV)
+   ========================================================================== */
+.amb-lyrics-zoom-group {
+  height: 26px;
+  margin-right: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.cinema-ambient-lyrics {
+  --amb-lyric-scale: 1;
+  --amb-sub-scale: 1;
+  --amb-ref-scale: 1;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="s"] {
+  --amb-lyric-scale: 0.82;
+  --amb-sub-scale: 0.86;
+  --amb-ref-scale: 0.88;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="l"] {
+  --amb-lyric-scale: 1.22;
+  --amb-sub-scale: 1.14;
+  --amb-ref-scale: 1.1;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="xl"] {
+  --amb-lyric-scale: 1.48;
+  --amb-sub-scale: 1.28;
+  --amb-ref-scale: 1.14;
+  left: 6%;
+  right: 6%;
+  top: 46vh;
+  bottom: clamp(170px, 22vh, 220px);
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="xl"] .amb-active-line {
+  max-width: 1140px;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="xl"] .amb-line-ref.is-far {
+  display: none;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="tv"] {
+  --amb-lyric-scale: 1.78;
+  --amb-sub-scale: 1.42;
+  --amb-ref-scale: 1.18;
+  left: 4%;
+  right: 4%;
+  top: 40vh;
+  bottom: clamp(150px, 20vh, 200px);
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="tv"] .amb-active-line {
+  max-width: 1280px;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="tv"] .amb-active-words {
+  line-height: 1.16;
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="tv"] .amb-line-ref.is-far {
+  display: none;
+}
+
+.cinema-ambient-lyrics .amb-active-words {
+  font-size: min(calc(clamp(1.5rem, 2.75vw, 2.45rem) * var(--amb-lyric-scale, 1)), 5.2rem);
+}
+
+.cinema-ambient-lyrics .amb-romaji-sub {
+  font-size: calc(clamp(0.88rem, 1.4vw, 1.12rem) * var(--amb-sub-scale, 1));
+}
+
+.cinema-ambient-lyrics .amb-line-ref.is-prev {
+  font-size: calc(clamp(0.92rem, 1.35vw, 1.15rem) * var(--amb-ref-scale, 1));
+}
+
+.cinema-ambient-lyrics .amb-line-ref.is-next {
+  font-size: calc(clamp(0.96rem, 1.45vw, 1.22rem) * var(--amb-ref-scale, 1));
+}
+
+.cinema-ambient-lyrics .amb-line-ref.is-far {
+  font-size: calc(clamp(0.84rem, 1.2vw, 1rem) * var(--amb-ref-scale, 1));
+}
+
+.cinema-ambient-lyrics .amb-leadin-next {
+  font-size: calc(clamp(1.1rem, 2vw, 1.5rem) * var(--amb-ref-scale, 1));
+}
+
+.cinema-ambient-lyrics[data-lyrics-size="xl"][data-ambient-lyric="karaoke"] .amb-k-fill,
+.cinema-ambient-lyrics[data-lyrics-size="tv"][data-ambient-lyric="karaoke"] .amb-k-fill {
+  clip-path: inset(-18px calc(100% - var(--wp, 0%)) -18px -12px);
+  -webkit-clip-path: inset(-18px calc(100% - var(--wp, 0%)) -18px -12px);
+}

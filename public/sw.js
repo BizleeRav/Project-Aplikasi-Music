@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurasound-v156';
+const CACHE_NAME = 'aurasound-v157';
 const IMAGE_CACHE = 'aurasound-images-v4';
 
 // Core App Shell ONLY (excludes large promo images in /images/ and /download/)
